@@ -1,0 +1,6 @@
+2026-11-30 14:26:59 | orchestrator | INFO | <module> | Логирование инициализировано. Файл: C:\Users\Marat\Downloads\test\logs\orchestrator_20261130_142659.log
+2026-11-30 14:26:59 | api | INFO | <module> | API module loaded
+2026-11-30 14:26:59 | api | INFO | __init__ | OrchestratorAPI initializing...
+2026-11-30 14:27:00 | api | INFO | __init__ | Specification parser and data generator initialized
+2026-11-30 14:27:00 | api | INFO | __init__ | OrchestratorAPI initialized with all routes
+2026-11-30 14:27:00 | api | INFO | run | Starting Flask server on 0.0.0.0:5000, debug=False

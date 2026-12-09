@@ -1,0 +1,50 @@
+2026-11-30 14:08:41 | orchestrator | INFO | <module> | Логирование инициализировано. Файл: C:\Users\Marat\Downloads\test\logs\orchestrator_20261130_140841.log
+2026-11-30 14:08:41 | api | INFO | <module> | API module loaded
+2026-11-30 14:08:41 | api | INFO | __init__ | OrchestratorAPI initializing...
+2026-11-30 14:08:41 | api | INFO | __init__ | Specification parser and data generator initialized
+2026-11-30 14:08:41 | api | INFO | __init__ | OrchestratorAPI initialized with all routes
+2026-11-30 14:08:41 | api | INFO | run | Starting Flask server on 0.0.0.0:5000, debug=False
+2026-11-30 14:08:50 | api | DEBUG | get_table_data | GET /api/data/table-data
+2026-11-30 14:08:50 | api | INFO | get_table_data | Loaded 200 rows from ukvoodm_fxir_trades_cf
+2026-11-30 14:08:52 | api | DEBUG | get_table_data | GET /api/data/table-data
+2026-11-30 14:08:52 | api | INFO | get_table_data | Loaded 1000 rows from cbonds_trading_grounds_20261022
+2026-11-30 14:08:54 | api | DEBUG | db_status | GET /api/db/status
+2026-11-30 14:08:54 | api | INFO | db_status | DB Status: KRS=True, ORPRR=True
+2026-11-30 14:08:54 | api | DEBUG | get_table_data | GET /api/data/table-data
+2026-11-30 14:08:54 | api | INFO | get_table_data | Loaded 1000 rows from cbonds_trading_grounds_20261022
+2026-11-30 14:08:54 | api | DEBUG | get_table_data | GET /api/data/table-data
+2026-11-30 14:08:54 | api | INFO | get_table_data | Loaded 6 rows from ukvoodm_fxir_trades_std
+2026-11-30 14:08:55 | api | DEBUG | get_table_data | GET /api/data/table-data
+2026-11-30 14:08:55 | api | INFO | get_table_data | Loaded 200 rows from ukvoodm_fxir_trades_cf
+2026-11-30 14:08:58 | api | DEBUG | get_tables | GET /api/data/tables
+2026-11-30 14:08:58 | api | DEBUG | get_tables | Found 14 tables in KRS database
+2026-11-30 14:09:03 | api | DEBUG | home | GET / - Loading home page
+2026-11-30 14:09:03 | api | DEBUG | home | dashboard.html loaded successfully
+2026-11-30 14:09:03 | api | DEBUG | dashboard_summary | GET /api/dashboard/summary
+2026-11-30 14:09:03 | api | DEBUG | dashboard_summary | Dashboard summary: total=0, success=0
+2026-11-30 14:09:04 | api | DEBUG | get_tables | GET /api/data/tables
+2026-11-30 14:09:04 | api | DEBUG | get_tables | Found 14 tables in KRS database
+2026-11-30 14:09:07 | api | DEBUG | generate_data | POST /api/data/generate
+2026-11-30 14:09:07 | api | INFO | generate_data | Generating test data for KRS: 8 tables
+2026-11-30 14:09:10 | api | DEBUG | get_tables | GET /api/data/tables
+2026-11-30 14:09:10 | api | DEBUG | get_tables | Found 14 tables in KRS database
+2026-11-30 14:09:10 | api | DEBUG | get_tables | GET /api/data/tables
+2026-11-30 14:09:10 | api | DEBUG | get_tables | Found 14 tables in ORPRR database
+2026-11-30 14:09:11 | api | DEBUG | get_table_data | GET /api/data/table-data
+2026-11-30 14:09:11 | api | INFO | get_table_data | Loaded 100 rows from ukvoodm_fxir_trades_cf
+2026-11-30 14:09:15 | api | DEBUG | get_table_data | GET /api/data/table-data
+2026-11-30 14:09:15 | api | INFO | get_table_data | Loaded 100 rows from ukvoodm_fxir_trades_std
+2026-11-30 14:09:16 | api | DEBUG | get_table_data | GET /api/data/table-data
+2026-11-30 14:09:16 | api | INFO | get_table_data | Loaded 100 rows from cbonds_emission_ratings_2026102
+2026-11-30 14:09:18 | api | DEBUG | get_table_data | GET /api/data/table-data
+2026-11-30 14:09:18 | api | INFO | get_table_data | Loaded 100 rows from cbonds_trading_grounds_20261022
+2026-11-30 14:09:19 | api | DEBUG | get_table_data | GET /api/data/table-data
+2026-11-30 14:09:19 | api | INFO | get_table_data | Loaded 100 rows from ukvoodm_fxir_trades_std
+2026-11-30 14:09:20 | api | DEBUG | get_table_data | GET /api/data/table-data
+2026-11-30 14:09:20 | api | INFO | get_table_data | Loaded 100 rows from ukvoodm_fxir_trades_cf
+2026-11-30 14:09:21 | api | DEBUG | get_table_data | GET /api/data/table-data
+2026-11-30 14:09:21 | api | INFO | get_table_data | Loaded 100 rows from ukvoodm_fxir_trades_std
+2026-11-30 14:09:22 | api | DEBUG | get_table_data | GET /api/data/table-data
+2026-11-30 14:09:22 | api | INFO | get_table_data | Loaded 100 rows from cbonds_trading_grounds_20261022
+2026-11-30 14:09:27 | api | DEBUG | get_table_data | GET /api/data/table-data
+2026-11-30 14:09:27 | api | INFO | get_table_data | Loaded 100 rows from ads_tis_securities_portfolio_se

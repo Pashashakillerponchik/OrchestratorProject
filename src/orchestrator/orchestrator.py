@@ -1,0 +1,294 @@
+"""
+Основной оркестратор микросервисов с поддержкой БД
+"""
+import uuid
+from datetime import datetime
+from typing import Dict, List, Optional
+import pandas as pd
+import json
+import logging
+from pathlib import Path
+
+from ..validators.krs_validator import KRSValidator
+from ..validators.orprr_validator import ORPRRValidator
+from ..validators.checks import chk_cross_service_dates, chk_data_lineage_completeness
+from ..models.validation_result import ValidationResult
+from ..models.issue import Issue
+from ..db.db_loader import KRSDataLoader, ORPRRDataLoader, ServiceRunLogger
+
+try:
+    from ...logger_config import orchestrator_logger as logger
+except:
+    logger = logging.getLogger(__name__)
+
+logger.info("Orchestrator module loaded")
+
+
+class Orchestrator:
+    """Оркестратор для управления микросервисами КРС и ОРПРР"""
+    
+    def __init__(self, krs_db: Optional[str] = None, orprr_db: Optional[str] = None):
+        self.process_id = str(uuid.uuid4())
+        logger.info(f"  Orchestrator initializing: krs_db={krs_db is not None}, orprr_db={orprr_db is not None}")
+        
+        # Инициализация валидаторов с подключениями к БД
+        self.krs_validator = KRSValidator(db_path=krs_db)
+        self.orprr_validator = ORPRRValidator(db_path=orprr_db)
+        
+        # Логирование сервисных запусков
+        self.krs_logger = ServiceRunLogger(krs_db) if krs_db else None
+        self.orprr_logger = ServiceRunLogger(orprr_db) if orprr_db else None
+        
+        # Загрузчики данных
+        self.krs_loader = KRSDataLoader(krs_db) if krs_db else None
+        self.orprr_loader = ORPRRDataLoader(orprr_db) if orprr_db else None
+        
+        self.execution_log = []
+        self.process_registry = {}  # {process_id: process_info}
+        logger.info(" Orchestrator initialized")
+    
+    def start_process(self, batch_ref: str, report_date: str) -> str:
+        """Начать новый процесс"""
+        process_id = str(uuid.uuid4())
+        process_info = {
+            'process_id': process_id,
+            'batch_ref': batch_ref,
+            'report_date': report_date,
+            'start_time': datetime.now().isoformat(),
+            'status': 'STARTED',
+            'steps': []
+        }
+        self.process_registry[process_id] = process_info
+        logger.info(f"[{process_id}] Начат процесс обработки пакета {batch_ref} на дату {report_date}")
+        return process_id
+    
+    def log_step(self, process_id: str, step_name: str, status: str, details: str = ""):
+        """Логировать шаг процесса"""
+        if process_id in self.process_registry:
+            self.process_registry[process_id]['steps'].append({
+                'step': step_name,
+                'status': status,
+                'timestamp': datetime.now().isoformat(),
+                'details': details
+            })
+            logger.info(f"[{process_id}] {step_name}: {status} - {details}")
+    
+    def load_krs_from_db(self, report_date: str) -> Dict[str, pd.DataFrame]:
+        """Загрузить КРС данные из БД"""
+        if not self.krs_loader:
+            logger.warning("  КРС БД загрузчик не инициализирован")
+            return {}
+        
+        logger.info(f" Загрузка КРС таблиц на дату {report_date}")
+        return self.krs_loader.load_all_tables(report_date)
+    
+    def load_orprr_from_db(self, report_date: str) -> Dict[str, pd.DataFrame]:
+        """Загрузить ОРПРР данные из БД"""
+        if not self.orprr_loader:
+            logger.warning("  ОРПРР БД загрузчик не инициализирован")
+            return {}
+        
+        logger.info(f" Загрузка ОРПРР таблиц на дату {report_date}")
+        tables = self.orprr_loader.load_all_tables(report_date)
+        logger.info(f" Загружено ОРПРР таблиц: {len(tables)} - {list(tables.keys())}")
+        return tables
+    
+    def validate_krs(self, tables: Dict[str, pd.DataFrame], 
+                     report_date: str, batch_ref: str = "",
+                     process_id: str = "") -> ValidationResult:
+        """Валидация КРС"""
+        self.log_step(process_id, "VALIDATE_KRS", "RUNNING", "")
+        
+        result = self.krs_validator.validate_tables(tables, report_date, batch_ref)
+        result.process_id = process_id
+        
+        status = "SUCCESS" if result.is_valid else "FAILED"
+        self.log_step(process_id, "VALIDATE_KRS", status, 
+            f"{len(result.issues)} проблем найдено, таблиц валидировано: {len(result.tables_validated)}")
+        
+        return result
+    
+    def validate_orprr(self, tables: Dict[str, pd.DataFrame], 
+                       report_date: str, batch_ref: str = "",
+                       process_id: str = "") -> ValidationResult:
+        """Валидация ОРПРР"""
+        self.log_step(process_id, "VALIDATE_ORPRR", "RUNNING", "")
+        
+        result = self.orprr_validator.validate_tables(tables, report_date, batch_ref)
+        result.process_id = process_id
+        
+        status = "SUCCESS" if result.is_valid else "FAILED"
+        self.log_step(process_id, "VALIDATE_ORPRR", status, 
+            f"{len(result.issues)} проблем найдено, таблиц валидировано: {len(result.tables_validated)}")
+        
+        return result
+    
+    def cross_service_validation(self, krs_tables: Dict[str, pd.DataFrame],
+                                 orprr_tables: Dict[str, pd.DataFrame],
+                                 report_date: str,
+                                 process_id: str = "") -> List[Issue]:
+        """Сквозные проверки между КРС и ОРПРР"""
+        self.log_step(process_id, "CROSS_SERVICE_VALIDATION", "RUNNING", "")
+        
+        issues = []
+        
+        # Проверка дат
+        krs_date_cols = {
+            'cf': 'reportdate',
+            'trades': 'reportdate'
+        }
+        orprr_date_cols = {
+            'market_data': 'value_date',
+            'positions': 'value_date'
+        }
+        
+        issues.extend(chk_cross_service_dates(
+            {**krs_tables, **orprr_tables},
+            krs_date_cols,
+            orprr_date_cols,
+            report_date
+        ))
+        
+        # Сквозные проверки по спецификации (п.1–11)
+        from ..validators.cross_checks import run_cross_checks
+        issues.extend(run_cross_checks(krs_tables or {}, orprr_tables or {}, report_date))
+
+        # Data Lineage: проверка отслеживания данных
+        # Пример: КРС ISIN -> ОРПРР positions
+        # ИСПРАВЛЕНИЕ: Проверяем наличие таблиц и колонок перед доступом
+        securities_table = None
+        positions_table = None
+        
+        for table_name, df in krs_tables.items():
+            if hasattr(df, 'columns') and 'isin' in df.columns:
+                securities_table = df
+                break
+        
+        for table_name, df in orprr_tables.items():
+            if hasattr(df, 'columns') and 'product_code_isin' in df.columns:
+                positions_table = df
+                break
+        
+        if securities_table is not None and positions_table is not None:
+            try:
+                krs_isins = set(securities_table['isin'].dropna().unique())
+                orprr_isins = set(positions_table['product_code_isin'].dropna().unique())
+                
+                missing_isins = krs_isins - orprr_isins
+                if missing_isins and len(krs_isins) > 0:
+                    loss_rate = len(missing_isins) / len(krs_isins)
+                    if loss_rate > 0.1:  # > 10% потери
+                        issues.append(Issue(
+                            "WARN", "chk_data_lineage",
+                            f"  ISIN потеря данных: {len(missing_isins)} из {len(krs_isins)} ISINs не найдены в ОРПРР",
+                            table="securities/positions"
+                        ))
+            except Exception as e:
+                logger.error(f"Ошибка при проверке ISIN: {e}")
+        
+        status = "SUCCESS" if not issues else ("FAILED" if any(i.is_blocking() for i in issues) else "SUCCESS")
+        self.log_step(process_id, "CROSS_SERVICE_VALIDATION", status, 
+            f"{len(issues)} проблем найдено")
+        
+        return issues
+    
+    def process_orchestration_flow(self,
+                                   krs_tables: Optional[Dict[str, pd.DataFrame]] = None,
+                                   orprr_tables: Optional[Dict[str, pd.DataFrame]] = None,
+                                   report_date: str = "2024-07-01",
+                                   batch_ref: str = "BATCH_001") -> Dict:
+        """Основной оркестрационный процесс"""
+        
+        # 1. Начать процесс
+        process_id = self.start_process(batch_ref, report_date)
+        
+        # 2. Загрузить данные (из БД если не предоставлены параметры)
+        self.log_step(process_id, "LOAD_KRS_DATA", "RUNNING", "")
+        if krs_tables is None:
+            krs_tables = self.load_krs_from_db(report_date)
+        self.log_step(process_id, "LOAD_KRS_DATA", "SUCCESS", f"Загружено таблиц: {len(krs_tables)}")
+        
+        self.log_step(process_id, "LOAD_ORPRR_DATA", "RUNNING", "")
+        if orprr_tables is None:
+            orprr_tables = self.load_orprr_from_db(report_date)
+        self.log_step(process_id, "LOAD_ORPRR_DATA", "SUCCESS", f"Загружено таблиц: {len(orprr_tables)}")
+        
+        # 3. Валидация КРС
+        try:
+            krs_result = self.validate_krs(krs_tables if krs_tables else {}, report_date, batch_ref, process_id)
+        except Exception as e:
+            logger.error(f"Ошибка валидации КРС: {str(e)}")
+            krs_result = ValidationResult()
+            krs_result.add_issue(Issue("BLOCK", "validation_error", str(e)))
+        
+        # 4. Валидация ОРПРР
+        try:
+            orprr_result = self.validate_orprr(orprr_tables if orprr_tables else {}, report_date, batch_ref, process_id)
+        except Exception as e:
+            logger.error(f"Ошибка валидации ОРПРР: {str(e)}")
+            orprr_result = ValidationResult()
+            orprr_result.add_issue(Issue("BLOCK", "validation_error", str(e)))
+        
+        # 5. Сквозные проверки
+        try:
+            cross_issues = self.cross_service_validation(krs_tables if krs_tables else {}, orprr_tables if orprr_tables else {}, report_date, process_id)
+        except Exception as e:
+            logger.error(f"Ошибка сквозных проверок: {str(e)}")
+            cross_issues = []
+        
+        # 6. Определить статус
+        blocking_issues = (
+            krs_result.blocking_issues + 
+            orprr_result.blocking_issues + 
+            [i for i in cross_issues if i.is_blocking()]
+        )
+        
+        # Статус процесса: FAILED только если есть БЛОКИРУЮЩИЕ ошибки
+        # WARNING ошибки не блокируют процесс
+        # ИСПРАВЛЕНИЕ: Правильная логика определения статуса
+        final_status = "COMPLETED" if not blocking_issues else "FAILED"
+        
+        self.log_step(process_id, "ORCHESTRATION", final_status, 
+            f"Статус: {'SUCCESS' if not blocking_issues else 'FAILED'} (Блокирующих ошибок: {len(blocking_issues)}, Предупреждений: {len(cross_issues) - len([i for i in cross_issues if i.is_blocking()])})")
+        
+        # 7. Собрать результат
+        orchestration_result = {
+            'process_id': process_id,
+            'batch_ref': batch_ref,
+            'report_date': report_date,
+            'status': final_status,
+            'krs_validation': krs_result.to_dict(),
+            'orprr_validation': orprr_result.to_dict(),
+            'cross_service_issues': [issue.to_dict() for issue in cross_issues],
+            'execution_steps': self.process_registry[process_id]['steps'],
+            'summary': {
+                'total_issues': (
+                    len(krs_result.issues) + 
+                    len(orprr_result.issues) + 
+                    len(cross_issues)
+                ),
+                'blocking_issues': len(blocking_issues),
+                'krs_tables_validated': len(krs_result.tables_validated),
+                'orprr_tables_validated': len(orprr_result.tables_validated),
+                'krs_rows_total': sum(krs_result.tables_validated.values()),
+                'orprr_rows_total': sum(orprr_result.tables_validated.values()),
+            }
+        }
+        
+        self.process_registry[process_id]['status'] = final_status
+        self.process_registry[process_id]['end_time'] = datetime.now().isoformat()
+        self.process_registry[process_id]['krs_validation'] = krs_result.to_dict()
+        self.process_registry[process_id]['orprr_validation'] = orprr_result.to_dict()
+        self.process_registry[process_id]['cross_service_issues'] = [issue.to_dict() for issue in cross_issues]
+        
+        return orchestration_result
+    
+    def get_process_status(self, process_id: str) -> Dict:
+        """Получить статус процесса"""
+        if process_id in self.process_registry:
+            return self.process_registry[process_id]
+        return {'error': f'Процесс {process_id} не найден'}
+    
+    def get_execution_history(self):
+        """Получить историю выполнения"""
+        return self.process_registry

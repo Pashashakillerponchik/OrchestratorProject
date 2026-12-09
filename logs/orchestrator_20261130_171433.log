@@ -1,0 +1,60 @@
+2026-11-30 17:14:33 | orchestrator | INFO | <module> | Логирование инициализировано. Файл: C:\Users\Marat\Downloads\test\logs\orchestrator_20261130_171433.log
+2026-11-30 17:14:33 | api | INFO | <module> | API module loaded
+2026-11-30 17:14:33 | api | INFO | __init__ | OrchestratorAPI initializing...
+2026-11-30 17:14:33 | api | INFO | __init__ | Specification parser and data generator initialized
+2026-11-30 17:14:33 | api | INFO | __init__ | OrchestratorAPI initialized with all routes
+2026-11-30 17:14:33 | api | INFO | run | Starting Flask server on 0.0.0.0:5000, debug=False
+2026-11-30 17:14:38 | api | DEBUG | generate_data | POST /api/data/generate
+2026-11-30 17:14:38 | api | INFO | generate_data | Generating test data for ORPRR: 7 tables
+2026-11-30 17:14:38 | api | INFO | generate_data | Table: calypso_marketdataexportreport_, rows=1, error_rate from config=1, errors=None, num_errors=None, final_num_errors=1
+2026-11-30 17:14:38 | api | INFO | generate_data | Inserted 1 rows with 1 errors
+2026-11-30 17:14:38 | api | INFO | generate_data | Table: cbonds_stocks_202610271422, rows=1, error_rate from config=1, errors=None, num_errors=None, final_num_errors=1
+2026-11-30 17:14:38 | api | INFO | generate_data | Inserted 1 rows with 1 errors
+2026-11-30 17:14:38 | api | INFO | generate_data | Table: v_0409634_v1, rows=1, error_rate from config=1, errors=None, num_errors=None, final_num_errors=1
+2026-11-30 17:14:38 | api | INFO | generate_data | Inserted 1 rows with 1 errors
+2026-11-30 17:14:38 | api | INFO | generate_data | Table: cbonds_emissions_202610271414, rows=1, error_rate from config=1, errors=None, num_errors=None, final_num_errors=1
+2026-11-30 17:14:38 | api | INFO | generate_data | Inserted 1 rows with 1 errors
+2026-11-30 17:14:38 | api | INFO | generate_data | Table: calypso_pao_mortage_amortizatio, rows=1, error_rate from config=1, errors=None, num_errors=None, final_num_errors=1
+2026-11-30 17:14:38 | api | INFO | generate_data | Inserted 1 rows with 1 errors
+2026-11-30 17:14:38 | api | INFO | generate_data | Table: calypso_mrm_qrm_pao_check_livet, rows=1, error_rate from config=1, errors=None, num_errors=None, final_num_errors=1
+2026-11-30 17:14:38 | api | INFO | generate_data | Inserted 1 rows with 1 errors
+2026-11-30 17:14:38 | api | INFO | generate_data | Table: calypso_vtb_securities_position, rows=1, error_rate from config=1, errors=None, num_errors=None, final_num_errors=1
+2026-11-30 17:14:38 | api | INFO | generate_data | Inserted 1 rows with 1 errors
+2026-11-30 17:14:40 | api | DEBUG | get_tables | GET /api/data/tables
+2026-11-30 17:14:40 | api | DEBUG | get_tables | Found 14 tables in KRS database
+2026-11-30 17:14:41 | api | DEBUG | generate_data | POST /api/data/generate
+2026-11-30 17:14:41 | api | INFO | generate_data | Generating test data for KRS: 8 tables
+2026-11-30 17:14:41 | api | INFO | generate_data | Table: ukvoodm_fxir_trades_cf, rows=1, error_rate from config=1, errors=None, num_errors=None, final_num_errors=1
+2026-11-30 17:14:41 | api | INFO | generate_data | Inserted 1 rows with 1 errors
+2026-11-30 17:14:41 | api | INFO | generate_data | Table: ukvoodm_fxir_trades_std, rows=1, error_rate from config=1, errors=None, num_errors=None, final_num_errors=1
+2026-11-30 17:14:41 | api | INFO | generate_data | Inserted 1 rows with 1 errors
+2026-11-30 17:14:41 | api | INFO | generate_data | Table: cbonds_trading_grounds_20261022, rows=1, error_rate from config=1, errors=None, num_errors=None, final_num_errors=1
+2026-11-30 17:14:41 | api | INFO | generate_data | Inserted 1 rows with 1 errors
+2026-11-30 17:14:41 | api | INFO | generate_data | Table: cbonds_tradings_202610221706, rows=1, error_rate from config=1, errors=None, num_errors=None, final_num_errors=1
+2026-11-30 17:14:41 | api | INFO | generate_data | Inserted 1 rows with 1 errors
+2026-11-30 17:14:41 | api | INFO | generate_data | Table: cbonds_emission_ratings_2026102, rows=1, error_rate from config=1, errors=None, num_errors=None, final_num_errors=1
+2026-11-30 17:14:41 | api | INFO | generate_data | Inserted 1 rows with 1 errors
+2026-11-30 17:14:41 | api | INFO | generate_data | Table: cbonds_emitent_ratings_20261022, rows=1, error_rate from config=1, errors=None, num_errors=None, final_num_errors=1
+2026-11-30 17:14:41 | api | INFO | generate_data | Inserted 1 rows with 1 errors
+2026-11-30 17:14:41 | api | INFO | generate_data | Table: ads_tis_deriv_secur_positions_d, rows=1, error_rate from config=1, errors=None, num_errors=None, final_num_errors=1
+2026-11-30 17:14:41 | api | INFO | generate_data | Inserted 1 rows with 1 errors
+2026-11-30 17:14:41 | api | INFO | generate_data | Table: ads_tis_securities_portfolio_se, rows=1, error_rate from config=1, errors=None, num_errors=None, final_num_errors=1
+2026-11-30 17:14:41 | api | INFO | generate_data | Inserted 1 rows with 1 errors
+2026-11-30 17:14:43 | api | DEBUG | list_processes | GET /api/data/processes (or /api/processes)
+2026-11-30 17:14:43 | api | DEBUG | dashboard_summary | GET /api/dashboard/summary
+2026-11-30 17:14:43 | api | DEBUG | list_processes | Listed 0 processes (total: 0)
+2026-11-30 17:14:43 | api | DEBUG | dashboard_summary | Dashboard summary: total=0, success=0
+2026-11-30 17:14:44 | api | INFO | orchestrate | POST /api/validate/orchestrate - Starting orchestration
+2026-11-30 17:14:44 | api | DEBUG | orchestrate | Orchestration request: batch=BATCH_TEST, date=2026-11-30
+2026-11-30 17:14:44 | api | INFO | orchestrate | Loading tables from database
+2026-11-30 17:14:45 | api | INFO | orchestrate | Orchestration completed: status=COMPLETED, total_issues=13
+2026-11-30 17:14:45 | api | DEBUG | list_processes | GET /api/data/processes (or /api/processes)
+2026-11-30 17:14:45 | api | DEBUG | list_processes | Listed 1 processes (total: 1)
+2026-11-30 17:14:47 | api | DEBUG | get_incorrect_records | GET /api/data/incorrect-records
+2026-11-30 17:14:47 | api | DEBUG | get_incorrect_records | KRS issues: 9
+2026-11-30 17:14:47 | api | DEBUG | get_incorrect_records | ORPRR issues: 2
+2026-11-30 17:14:47 | api | INFO | get_incorrect_records | Returned 11 incorrect records
+2026-11-30 17:15:21 | api | DEBUG | get_incorrect_records | GET /api/data/incorrect-records
+2026-11-30 17:15:21 | api | DEBUG | get_incorrect_records | KRS issues: 9
+2026-11-30 17:15:21 | api | DEBUG | get_incorrect_records | ORPRR issues: 2
+2026-11-30 17:15:21 | api | INFO | get_incorrect_records | Returned 11 incorrect records

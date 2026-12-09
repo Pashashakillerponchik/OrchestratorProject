@@ -1,0 +1,778 @@
+"""
+Полный набор 34 проверок для валидации КРС и ОРПРР
+ID: A2 - A34 + базовые функции
+"""
+import re
+import pandas as pd
+from decimal import Decimal, InvalidOperation
+from typing import List, Callable, Dict
+from ..models.issue import Issue
+
+def _i(sev, check, msg, row=None, table=None):
+    """Вспомогательная функция для создания Issue"""
+    return Issue(sev, check, msg, row, table=table)
+
+def _isin_ok(isin: str) -> bool:
+    """Проверка корректности ISIN (ISO 6166: формат + контрольная цифра Luhn)"""
+    if not isinstance(isin, str):
+        return False
+    isin = isin.strip().upper()
+    if not re.fullmatch(r"[A-Z]{2}[A-Z0-9]{9}[0-9]", isin):
+        return False
+    # буквы -> два числа (A=10 .. Z=35), цифры -> как есть
+    expanded = "".join(str(ord(ch) - 55) if ch.isalpha() else ch for ch in isin)
+    total = 0
+    for i, ch in enumerate(reversed(expanded)):
+        d = int(ch)
+        if i % 2 == 1:  # каждая вторая цифра справа удваивается
+            d *= 2
+            if d > 9:
+                d -= 9
+        total += d
+    return total % 10 == 0
+
+# ============ 34 ПРОВЕРКИ ============
+
+# A2: Проверка структуры
+def chk_structure(df, expected_cols, exact_order=True, table_name=""):
+    """A2: Проверка структуры таблицы (состав, имена, порядок, типы столбцов)"""
+    issues = []
+    cols = list(df.columns)
+    if len(cols) != len(expected_cols):
+        issues.append(_i("BLOCK", "chk_structure", 
+            f"Колонок {len(cols)}, ожидалось {len(expected_cols)}", table=table_name))
+    if exact_order and cols != expected_cols:
+        issues.append(_i("BLOCK", "chk_structure", 
+            "Порядок/имена колонок не совпадают с эталоном", table=table_name))
+    elif not exact_order and set(cols) != set(expected_cols):
+        issues.append(_i("BLOCK", "chk_structure", 
+            "Состав колонок не совпадает с эталоном", table=table_name))
+    return issues
+
+
+# A3: Проверка что таблица не пустая
+def chk_non_empty(df, table_name=""):
+    """A3: Проверка что таблица не пустая"""
+    return [] if len(df) > 0 else [_i("BLOCK", "chk_non_empty", "Таблица пустая", table=table_name)]
+
+
+# A4: Проверка отклонения кол-ва строк от прошлой загрузки
+def chk_row_count_delta(df, prev_count, threshold=0.3, table_name=""):
+    """A4: Проверка отклонения кол-во строк от предыдущей загрузки"""
+    if prev_count is None or prev_count == 0:
+        return []
+    delta = abs(len(df) - prev_count) / prev_count
+    if delta > threshold:
+        return [_i("WARN", "chk_row_count_delta", 
+            f"Отклонение строк {delta:.1%} > {threshold:.0%} (было {prev_count}, стало {len(df)})", table=table_name)]
+    return []
+
+
+# A5: Проверка обязательности полей
+def chk_not_null(df, cols, table_name=""):
+    """A5: Проверка обязательности полей (NOT NULL)"""
+    issues = []
+    for c in cols:
+        if c not in df.columns:
+            issues.append(_i("BLOCK", "chk_not_null", f"Нет колонки {c}", table=table_name))
+            continue
+        bad = df[df[c].isna()]
+        for bad_idx in bad.index:
+            issues.append(_i("ROW", "chk_not_null", 
+                f"{c}: NULL", int(bad_idx), table=table_name))
+    return issues
+
+
+# A6: Проверка уникальности
+def chk_unique(df, cols, table_name=""):
+    """A6: Проверка уникальности (PRIMARY KEY, UNIQUE)"""
+    if any(c not in df.columns for c in cols):
+        return [_i("BLOCK", "chk_unique", f"Нет колонок {cols}", table=table_name)]
+    dup = df[df.duplicated(subset=cols, keep=False)]
+    if len(dup):
+        return [_i("ROW", "chk_unique", 
+            f"Дубли по {cols}: {len(dup)} строк", int(dup.index[0]), table=table_name)]
+    return []
+
+
+# A7: Проверка регулярного выражения
+def chk_regex(df, col, pattern, allow_null=False, table_name=""):
+    """A7: Проверка что значение соответствует регулярному выражению"""
+    if col not in df.columns:
+        return [_i("BLOCK", "chk_regex", f"Нет колонки {col}", table=table_name)]
+    issues = []
+    s = df[col].astype("string")
+    if allow_null:
+        mask = s.notna() & ~s.str.fullmatch(pattern)
+    else:
+        mask = s.isna() | ~s.str.fullmatch(pattern)
+    bad = df[mask]
+    for bad_idx in bad.index:
+        v = df.loc[bad_idx, col]
+        issues.append(_i("ROW", "chk_regex", 
+            f"{col}: не соответствует {pattern}: {v}", int(bad_idx), table=table_name))
+    return issues
+
+
+# A8: Проверка домена
+def chk_domain(df, col, allowed, allow_null=False, table_name=""):
+    """A8: Проверка значения в допустимом диапазоне (домен)"""
+    if col not in df.columns:
+        return [_i("BLOCK", "chk_domain", f"Нет колонки {col}", table=table_name)]
+    s = df[col]
+    bad = df[s.notna() & ~s.isin(allowed)] if allow_null else df[~s.isin(allowed)]
+    if len(bad):
+        return [_i("ROW", "chk_domain", 
+            f"{col}: значения вне {allowed}", int(bad.index[0]), table=table_name)]
+    return []
+
+
+# A9: Проверка чисел decimal
+def chk_decimal(df, col, min_value=None, max_value=None, allow_null=False, table_name=""):
+    """A9: Проверка числовых значений (decimal, диапазоны)"""
+    if col not in df.columns:
+        return [_i("BLOCK", "chk_decimal", f"Нет колонки {col}", table=table_name)]
+    issues = []
+    for idx, v in df[col].items():
+        if pd.isna(v):
+            if not allow_null:
+                issues.append(_i("ROW", "chk_decimal", f"{col}: NULL", int(idx), table=table_name))
+            continue
+        try:
+            d = Decimal(str(v).replace(",", "."))
+        except (InvalidOperation, ValueError):
+            issues.append(_i("ROW", "chk_decimal", 
+                f"{col}: не число: {v}", int(idx), table=table_name))
+            continue
+        if min_value is not None and d < Decimal(str(min_value)):
+            issues.append(_i("ROW", "chk_decimal", 
+                f"{col}: {d} < {min_value}", int(idx), table=table_name))
+        if max_value is not None and d > Decimal(str(max_value)):
+            issues.append(_i("ROW", "chk_decimal", 
+                f"{col}: {d} > {max_value}", int(idx), table=table_name))
+    return issues
+
+
+# A10: Проверка дат
+def chk_date(df, cols, allow_stub=False, table_name=""):
+    """A10: Проверка корректности дат (формат, отсутствие заглушек)"""
+    if isinstance(cols, str):
+        cols = [cols]
+    issues = []
+    stubs = {"1900-01-01", "1970-01-01", "5999-12-31"} if allow_stub else set()
+    for c in cols:
+        if c not in df.columns:
+            issues.append(_i("BLOCK", "chk_date", f"Нет колонки {c}", table=table_name))
+            continue
+        s = df[c].astype("string")
+        # Unix-время в секундах (например curr_coupon_date в cbonds_emissions) — корректная дата
+        unix_ok = s.str.fullmatch(r"\d{10}").fillna(False) & s.str.fullmatch(r"\d{10}").fillna(False)
+        unix_ok = unix_ok & s.apply(lambda v: isinstance(v, str) and v.isdigit() and len(v) == 10 and 946684800 <= int(v) <= 4102444800)
+        # Заглушки Cbonds (None / пусто) — не дата, а отсутствие значения
+        not_null = s.notna() & ~s.str.strip().str.upper().isin(["NONE", "NULL", "NAN", ""])
+        bad = df[not_null & ~s.isin(stubs) & ~unix_ok.astype(bool) & pd.to_datetime(s, errors="coerce").isna()]
+        for bad_idx in bad.index:
+            issues.append(_i("ROW", "chk_date", 
+                f"{c}: некорректная дата", int(bad_idx), table=table_name))
+    return issues
+
+
+# A11: Проверка порядка дат
+def chk_date_order(df, pairs, table_name=""):
+    """A11: Проверка логического порядка дат (startdate <= enddate и т.д.)"""
+    issues = []
+    for left, op, right in pairs:
+        if left not in df.columns or right not in df.columns:
+            issues.append(_i("BLOCK", "chk_date_order", 
+                f"Нет колонок {left}/{right}", table=table_name))
+            continue
+        l = pd.to_datetime(df[left], errors="coerce")
+        r = pd.to_datetime(df[right], errors="coerce")
+        mask = {"<=": l <= r, "<": l < r, ">=": l >= r, ">": l > r, "=": l == r}[op]
+        bad = df[~(mask | l.isna() | r.isna())]
+        if len(bad):
+            issues.append(_i("ROW", "chk_date_order", 
+                f"Нарушено {left} {op} {right}", int(bad.index[0]), table=table_name))
+    return issues
+
+
+# A12: Проверка версии SCD2 на дату отчёта (as-of)
+def chk_scd2_asof(df, report_date, from_col="odseffective_from_dt", to_col="odseffective_to_dt",
+                  deleted_col="odsdeleted_flg", table_name=""):
+    """A12: Проверка версии SCD2 на дату отчёта (as-of) - брать версию действовавшую на дату"""
+    try:
+        if any(c not in df.columns for c in [from_col, to_col, deleted_col]):
+            return [_i("BLOCK", "chk_scd2_asof", "Нет колонок SCD2", table=table_name)]
+        
+        f = pd.to_datetime(df[from_col], errors="coerce")
+        t = pd.to_datetime(df[to_col], errors="coerce")
+        try:
+            rd = pd.to_datetime(report_date)
+        except:
+            return [_i("WARN", "chk_scd2_asof", f"Некорректная дата отчёта {report_date}", table=table_name)]
+        
+        try:
+            deleted_values = df[deleted_col].fillna(0).astype(int)
+        except:
+            return [_i("WARN", "chk_scd2_asof", f"Некорректные значения в {deleted_col}", table=table_name)]
+        
+        ok = (deleted_values == 0) & (f <= rd) & (rd <= t) & (f < t)
+        bad = df[~ok]
+        issues = []
+        for bad_idx in bad.index:
+            issues.append(_i("ROW", "chk_scd2_asof", 
+                f"Нет/некорректна as-of версия на {report_date}", int(bad_idx), table=table_name))
+        return issues
+    except Exception as e:
+        return [_i("WARN", "chk_scd2_asof", f"Ошибка проверки SCD2: {str(e)}", table=table_name)]
+
+
+# A13: Проверка открытой версии SCD2
+def chk_scd2_open(df, active_col="odsis_active_flg", deleted_col="odsdeleted_flg", 
+                  to_col="odseffective_to_dt", table_name=""):
+    """A13: Проверка что SCD2 версия открыта (активна и не удалена)"""
+    if any(c not in df.columns for c in [active_col, deleted_col, to_col]):
+        return [_i("BLOCK", "chk_scd2_open", "Нет колонок SCD2", table=table_name)]
+    
+    issues = []
+    for idx, row in df.iterrows():
+        active = row[active_col]
+        deleted = row[deleted_col]
+        to_dt = row[to_col]
+        
+        active_ok = (pd.notna(active) and int(active) == 1) if not pd.isna(active) else False
+        deleted_ok = (pd.notna(deleted) and int(deleted) == 0) if not pd.isna(deleted) else True
+        to_ok = (pd.notna(to_dt) and str(to_dt) == "5999-12-31") if not pd.isna(to_dt) else False
+        
+        if not (active_ok and deleted_ok and to_ok):
+            issues.append(_i("ROW", "chk_scd2_open", 
+                f"Версия не открыта: is_active={active}, deleted={deleted}, to_dt={to_dt}",
+                int(idx), table=table_name))
+    
+    return issues
+
+
+# A14: Проверка единственного значения
+def chk_single_value(df, col, expected=None, table_name=""):
+    """A14: Проверка что колонка содержит только одно значение (одна дата отчёта)"""
+    if col not in df.columns:
+        return [_i("BLOCK", "chk_single_value", f"Нет колонки {col}", table=table_name)]
+    
+    unique_vals = df[col].dropna().astype("string").unique()
+    if len(unique_vals) == 0:
+        return []
+    
+    if len(unique_vals) != 1:
+        actual = ", ".join(unique_vals[:5])
+        return [_i("BLOCK", "chk_single_value", 
+            f"{col}: найдено {len(unique_vals)} значений, ожидалось 1: {actual}", table=table_name)]
+    
+    if expected is not None and str(unique_vals[0]) != str(expected):
+        return [_i("BLOCK", "chk_single_value", 
+            f"{col}: найдено {unique_vals[0]}, ожидалось {expected}", table=table_name)]
+    
+    return []
+
+
+# A15: Ссылочная целостность
+def chk_reference(df, col, ref_df, ref_col, table_name=""):
+    """A15: Проверка ссылочной целостности (FOREIGN KEY)"""
+    if col not in df.columns or ref_col not in ref_df.columns:
+        return [_i("BLOCK", "chk_reference", f"Нет колонок {col}/{ref_col}", table=table_name)]
+    bad = df[df[col].notna() & ~df[col].isin(ref_df[ref_col])]
+    if len(bad):
+        return [_i("ROW", "chk_reference", 
+            f"{col}: нет в {ref_col}", int(bad.index[0]), table=table_name)]
+    return []
+
+
+# A16: Покрытие справочником
+def chk_coverage(df, col, ref_df, ref_col, threshold=0.95, table_name=""):
+    """A16: Проверка покрытия справочником (процент найденных значений >= порог)"""
+    if col not in df.columns or ref_col not in ref_df.columns:
+        return [_i("BLOCK", "chk_coverage", f"Нет колонок {col}/{ref_col}", table=table_name)]
+    total = df[col].notna().sum()
+    if total == 0:
+        return []
+    cov = df[col].isin(ref_df[ref_col]).sum() / total
+    if cov < threshold:
+        return [_i("WARN", "chk_coverage", 
+            f"{col}: покрытие {cov:.1%} < {threshold:.1%}", table=table_name)]
+    return []
+
+
+# A17: Сравнение колонок
+def chk_cross_equal(df1, col1, df2, col2, table_name=""):
+    """A17: Проверка что множества значений в двух таблицах совпадают"""
+    if col1 not in df1.columns or col2 not in df2.columns:
+        return [_i("BLOCK", "chk_cross_equal", 
+            f"Нет колонок {col1}/{col2}", table=table_name)]
+    
+    set1 = set(df1[col1].dropna().astype("string").unique())
+    set2 = set(df2[col2].dropna().astype("string").unique())
+    
+    if set1 != set2:
+        only_in_first = set1 - set2
+        only_in_second = set2 - set1
+        msg = f"Множества отличаются"
+        if only_in_first:
+            msg += f" (только в первой: {len(only_in_first)})"
+        if only_in_second:
+            msg += f" (только во второй: {len(only_in_second)})"
+        return [_i("WARN", "chk_cross_equal", msg, table=table_name)]
+    
+    return []
+
+
+# A18: Проверка Bid <= Ask
+def chk_bid_ask(df, bid, ask, table_name=""):
+    """A18: Проверка что Bid <= Ask (для котировок)"""
+    if bid not in df.columns or ask not in df.columns:
+        return [_i("BLOCK", "chk_bid_ask", "Нет bid/ask", table=table_name)]
+    b = pd.to_numeric(df[bid], errors="coerce")
+    a = pd.to_numeric(df[ask], errors="coerce")
+    bad = df[(b.notna() & a.notna()) & (b > a)]
+    if len(bad):
+        return [_i("ROW", "chk_bid_ask", f"{bid} > {ask}", int(bad.index[0]), table=table_name)]
+    return []
+
+
+# A19: Проверка ISIN
+def chk_isin(df, col, strip_new=False, table_name=""):
+    """A19: Проверка корректности ISIN (контрольная сумма Luhn)"""
+    if col not in df.columns:
+        return [_i("BLOCK", "chk_isin", f"Нет колонки {col}", table=table_name)]
+    issues = []
+    for idx, v in df[col].astype("string").items():
+        if pd.isna(v):
+            issues.append(_i("ROW", "chk_isin", f"{col}: NULL", int(idx), table=table_name))
+            continue
+        s = str(v).replace("NEW", "").replace("_old", "").strip().upper() if strip_new else str(v).strip().upper()
+        if not _isin_ok(s):
+            issues.append(_i("ROW", "chk_isin", 
+                f"{col}: неверный ISIN {v}", int(idx), table=table_name))
+    return issues
+
+
+# A20: Проверка кода валюты
+def chk_currency(df, col, allowed=None, table_name=""):
+    """A20: Проверка кода валюты ISO 4217 (3 буквы) и домена"""
+    issues = chk_regex(df, col, r"^[A-Z]{3}$", allow_null=False, table_name=table_name)
+    if allowed is not None and col in df.columns:
+        issues.extend(chk_domain(df, col, allowed, table_name=table_name))
+    return issues
+
+
+# A21: Проверка счёта из 20 цифр
+def chk_account20(df, col, table_name=""):
+    """A21: Проверка что счёт состоит из 20 цифр"""
+    if col not in df.columns:
+        return [_i("BLOCK", "chk_account20", f"Нет колонки {col}", table=table_name)]
+    issues = []
+    for idx, v in df[col].astype("string").items():
+        if pd.isna(v):
+            continue
+        if not re.fullmatch(r"^\d{20}$", str(v).strip()):
+            issues.append(_i("ROW", "chk_account20", 
+                f"{col}: счёт не 20 цифр: {v}", int(idx), table=table_name))
+    return issues
+
+
+# A22: Проверка пустых колонок
+def chk_no_empty_columns(df, cols, table_name=""):
+    """A22: Проверка что колонки не полностью пусты (не использовать как входные признаки)"""
+    issues = []
+    for col in cols:
+        if col not in df.columns:
+            issues.append(_i("BLOCK", "chk_no_empty_columns", f"Нет колонки {col}", table=table_name))
+            continue
+        if df[col].notna().sum() == 0:
+            issues.append(_i("WARN", "chk_no_empty_columns", 
+                f"{col}: колонка полностью пустая", table=table_name))
+    return issues
+
+
+# A23: Условная обязательность
+def chk_condition_required(df, mask, required_cols, table_name=""):
+    """A23: Условная обязательность полей (если mask=True, то cols не должны быть NULL)"""
+    if not isinstance(mask, pd.Series):
+        return [_i("WARN", "chk_condition_required", "mask не является Series", table=table_name)]
+    
+    issues = []
+    for col in required_cols:
+        if col not in df.columns:
+            issues.append(_i("BLOCK", "chk_condition_required", f"Нет колонки {col}", table=table_name))
+            continue
+        
+        bad = df[mask & df[col].isna()]
+        for bad_idx in bad.index:
+            issues.append(_i("ROW", "chk_condition_required", 
+                f"{col}: обязательна по условию (NULL)",
+                int(bad_idx), table=table_name))
+    
+    return issues
+
+
+# A24: Проверка batch_ref
+def chk_batch_ref(df, col="batch_ref", pattern=r"^[0-9A-F]{32}$", table_name=""):
+    """A24: Проверка batch_ref (должен быть один на весь файл, ^[0-9A-F]{32}$)"""
+    if col not in df.columns:
+        return [_i("BLOCK", "chk_batch_ref", f"Нет колонки {col}", table=table_name)]
+    issues = []
+    # Проверить не-NULL
+    null_rows = df[df[col].isna()]
+    if len(null_rows) > 0:
+        issues.append(_i("ROW", "chk_batch_ref", f"{col}: NULL", int(null_rows.index[0]), table=table_name))
+    # Проверить формат
+    for idx, v in df[col].items():
+        if pd.isna(v):
+            continue
+        if not re.fullmatch(pattern, str(v).strip().upper()):
+            issues.append(_i("ROW", "chk_batch_ref", 
+                f"{col}: не соответствует формату {pattern}: {v}", int(idx), table=table_name))
+    # Проверить что один на файл
+    if col in df.columns:
+        unique_count = df[col].nunique(dropna=True)
+        if unique_count != 1:
+            issues.append(_i("BLOCK", "chk_batch_ref", 
+                f"{col}: должен быть один на файл, найдено {unique_count}", table=table_name))
+    return issues
+
+
+# A25: Проверка пробелов в тексте
+def chk_text_trim(df, col, table_name=""):
+    """A25: Проверка что текстовые значения не имеют пробелов по краям"""
+    if col not in df.columns:
+        return [_i("BLOCK", "chk_text_trim", f"Нет колонки {col}", table=table_name)]
+    
+    issues = []
+    s = df[col].astype("string")
+    bad = df[s.notna() & (s != s.str.strip())]
+    for bad_idx in bad.index:
+        v = df.loc[bad_idx, col]
+        issues.append(_i("ROW", "chk_text_trim", 
+            f"{col}: пробелы по краям: '{v}'",
+            int(bad_idx), table=table_name))
+    
+    return issues
+
+
+# A26: Проверка числового текста
+def chk_numeric_text(df, col, table_name=""):
+    """A26: Проверка что текстовое поле содержит только числа"""
+    return chk_decimal(df, col, allow_null=False, table_name=table_name)
+
+
+# A27: Проверка полноты пакета
+def chk_package_completeness(tables: Dict[str, pd.DataFrame], required: list) -> List[Issue]:
+    """A27: Проверка что получены все обязательные таблицы в пакете"""
+    issues = []
+    for table_name in required:
+        if table_name not in tables:
+            issues.append(_i("BLOCK", "chk_package_completeness", 
+                f"Таблица {table_name} не найдена в пакете"))
+        elif len(tables[table_name]) == 0:
+            issues.append(_i("BLOCK", "chk_package_completeness", 
+                f"Таблица {table_name} пустая"))
+    return issues
+
+
+# A28: Проверка дат отчёта
+def chk_report_dates(tables: Dict[str, pd.DataFrame], cols: Dict[str, str], 
+                     expected_date, table_name=""):
+    """A28: Проверка что дата отчёта одна на весь пакет таблиц"""
+    issues = []
+    dates_found = set()
+    
+    # cols: {table_name: col_name, ...}
+    for tname, cname in cols.items():
+        if tname not in tables or cname not in tables[tname].columns:
+            continue
+        tbl_dates = tables[tname][cname].dropna().astype("string").unique()
+        dates_found.update(tbl_dates)
+    
+    if len(dates_found) == 0:
+        return [_i("WARN", "chk_report_dates", "Даты не найдены", table=table_name)]
+    
+    if len(dates_found) > 1:
+        issues.append(_i("BLOCK", "chk_report_dates", 
+            f"Множество дат отчёта: {dates_found}", table=table_name))
+    
+    expected_str = str(expected_date)
+    if expected_str not in dates_found:
+        actual = next(iter(dates_found)) if dates_found else "?"
+        issues.append(_i("BLOCK", "chk_report_dates", 
+            f"Дата {actual}, ожидалась {expected_str}", table=table_name))
+    
+    return issues
+
+
+# A29: Проверка ИНН
+def chk_inn(df, col, table_name=""):
+    """A29: Проверка ИНН (10 или 12 цифр)"""
+    if col not in df.columns:
+        return [_i("BLOCK", "chk_inn", f"Нет колонки {col}", table=table_name)]
+    
+    issues = []
+    for idx, v in df[col].astype("string").items():
+        if pd.isna(v):
+            continue
+        digits = re.sub(r"\D", "", str(v))
+        if len(digits) not in (10, 12):
+            issues.append(_i("ROW", "chk_inn", 
+                f"{col}: ИНН должен быть 10 или 12 цифр, найдено {len(digits)}: {v}",
+                int(idx), table=table_name))
+    
+    return issues
+
+
+# A30: Проверка LEI
+def chk_lei(df, col, table_name=""):
+    """A30: Проверка LEI (20 символов: 18 буквенно-цифровых + 2 цифры)"""
+    return chk_regex(df, col, r"^[A-Z0-9]{18}[0-9]{2}$", allow_null=True, table_name=table_name)
+
+
+# A31: Проверка MIC кода
+def chk_mic(df, col, table_name=""):
+    """A31: Проверка MIC кода биржи (4 буквы, ISO 10383)"""
+    return chk_regex(df, col, r"^[A-Z]{4}$", allow_null=True, table_name=table_name)
+
+
+# A32: Проверка URL
+def chk_url(df, col, table_name=""):
+    """A32: Проверка что URL начинается с http:// или https://"""
+    return chk_regex(df, col, r"^https?://", allow_null=True, table_name=table_name)
+
+
+# A33: Сравнение двух колонок
+def chk_compare_cols(df, left, op, right, table_name=""):
+    """A33: Сравнение двух числовых колонок (например left > right)"""
+    if left not in df.columns or right not in df.columns:
+        return [_i("BLOCK", "chk_compare_cols", f"Нет колонок {left}/{right}", table=table_name)]
+    
+    issues = []
+    l = pd.to_numeric(df[left], errors="coerce")
+    r = pd.to_numeric(df[right], errors="coerce")
+    
+    ops = {
+        "<": lambda a, b: a < b,
+        "<=": lambda a, b: a <= b,
+        ">": lambda a, b: a > b,
+        ">=": lambda a, b: a >= b,
+        "=": lambda a, b: a == b,
+        "!=": lambda a, b: a != b,
+    }
+    
+    if op not in ops:
+        return [_i("BLOCK", "chk_compare_cols", f"Неизвестный оператор {op}", table=table_name)]
+    
+    mask = l.notna() & r.notna()
+    cond = ops[op](l[mask], r[mask])
+    
+    bad = df[mask & ~cond]
+    for bad_idx in bad.index:
+        lv = df.loc[bad_idx, left]
+        rv = df.loc[bad_idx, right]
+        issues.append(_i("ROW", "chk_compare_cols", 
+            f"{left} {op} {right} не выполнено: {lv} {op} {rv}",
+            int(bad_idx), table=table_name))
+    
+    return issues
+
+
+# A34: Пользовательская проверка
+def chk_custom(df, func: Callable, severity="ROW", table_name=""):
+    """A34: Пользовательская функция проверки (custom business logic)"""
+    try:
+        result = func(df)
+        if result is None or result is True:
+            return []
+        if result is False:
+            return [_i(severity, "chk_custom", "Пользовательское условие не выполнено", table=table_name)]
+        if isinstance(result, list):
+            return result
+        return [_i(severity, "chk_custom", str(result), table=table_name)]
+    except Exception as e:
+        return [_i("BLOCK", "chk_custom", f"Ошибка проверки: {str(e)}", table=table_name)]
+
+
+# ============ СКВОЗНЫЕ ПРОВЕРКИ ДЛЯ ОБСЛУЖИВАНИЯ ============
+
+def chk_cross_service_dates(tables: Dict[str, pd.DataFrame], 
+                             krs_date_cols: Dict[str, str], 
+                             orprr_date_cols: Dict[str, str],
+                             expected_date: str) -> List[Issue]:
+    """Проверка согласованности дат отчётов между КРС и ОРПРР"""
+    issues = []
+    
+    # КРС даты
+    krs_dates = set()
+    for table_name, col_name in krs_date_cols.items():
+        if table_name in tables and col_name in tables[table_name].columns:
+            krs_dates.update(tables[table_name][col_name].dropna().astype("string").unique())
+    
+    # ОРПРР даты
+    orprr_dates = set()
+    for table_name, col_name in orprr_date_cols.items():
+        if table_name in tables and col_name in tables[table_name].columns:
+            orprr_dates.update(tables[table_name][col_name].dropna().astype("string").unique())
+    
+    # Если даты не найдены - это WARNING, не BLOCK (для тестовых данных)
+    if len(krs_dates) == 0:
+        issues.append(_i("WARN", "chk_cross_service_dates", 
+            f"КРС: даты не найдены (тестовые данные?)"))
+    elif len(krs_dates) > 1:
+        issues.append(_i("WARN", "chk_cross_service_dates", 
+            f"КРС: неоднозначные даты {krs_dates}"))
+    
+    if len(orprr_dates) == 0:
+        issues.append(_i("WARN", "chk_cross_service_dates", 
+            f"ОРПРР: даты не найдены (тестовые данные?)"))
+    elif len(orprr_dates) > 1:
+        issues.append(_i("WARN", "chk_cross_service_dates", 
+            f"ОРПРР: неоднозначные даты {orprr_dates}"))
+    
+    # Проверить совпадение дат если они найдены
+    if krs_dates and orprr_dates and krs_dates != orprr_dates:
+        issues.append(_i("WARN", "chk_cross_service_dates", 
+            f"Даты КРС и ОРПРР не совпадают: {krs_dates} vs {orprr_dates}"))
+    
+    # Проверить совпадение с ожидаемой датой
+    all_dates = krs_dates | orprr_dates
+    if all_dates and str(expected_date) not in all_dates:
+        issues.append(_i("WARN", "chk_cross_service_dates", 
+            f"Даты {all_dates}, ожидалось {expected_date}"))
+    
+    return issues
+
+
+def chk_data_lineage_completeness(tables: Dict[str, pd.DataFrame], 
+                                   key_mappings: Dict[str, tuple]) -> List[Issue]:
+    """Проверка полноты отслеживания данных (Data Lineage)"""
+    issues = []
+    # key_mappings: {source_table: (source_col, target_table, target_col), ...}
+    
+    for source_table, (source_col, target_table, target_col) in key_mappings.items():
+        if source_table not in tables or target_table not in tables:
+            continue
+        
+        source_keys = set(tables[source_table][source_col].dropna().astype("string").unique())
+        target_keys = set(tables[target_table][target_col].dropna().astype("string").unique())
+        
+        missing = source_keys - target_keys
+        if missing:
+            issues.append(_i("WARN", "chk_data_lineage_completeness", 
+                f"{source_table}.{source_col}: {len(missing)} ключей не найдены в {target_table}.{target_col}"))
+    
+    return issues
+
+
+
+
+
+# ============ ВСПОМОГАТЕЛЬНЫЕ ФУНКЦИИ ============
+
+def _is_cbonds_id_table(table_name) -> bool:
+    """Таблицы Cbonds, где currency — внутренний id (не ISO 4217)."""
+    t = str(table_name).lower()
+    return t in ("grounds", "stocks", "emissions", "tradings_stocks") or "trading_grounds" in t or ("cbonds" in t and ("stocks" in t or "emission" in t or "tradings" in t))
+
+
+def chk_all_columns_by_type(df, table_name=""):
+    """Универсальная валидация - проверить ВСЕ колонки по типам"""
+    from ..ui.field_types_mapping import get_field_type
+    issues = []
+    
+    for col in df.columns:
+        # cbonds_trading_grounds.currency — внутренний id валюты Cbonds, не ISO 4217: не проверяем как код
+        if col in ("currency", "currency_id", "payment_currency_id") and _is_cbonds_id_table(table_name):
+            # внутренний id Cbonds -> ISO 4217 через справочник; неизвестный id -> WARN (не BLOCK)
+            from .currency_map import ALL_CURRENCY_MAP as CBONDS_CURRENCY_TO_ISO
+            for idx, v in df[col].items():
+                if pd.isna(v):
+                    continue
+                key = str(v).strip()
+                if not key:
+                    continue
+                iso = CBONDS_CURRENCY_TO_ISO.get(key)
+                if iso is None:
+                    issues.append(_i("WARN", "chk_currency",
+                        f"{col}: id валюты {key} нет в справочнике Cbonds", int(idx), table=table_name))
+            continue
+        field_type = get_field_type(col)
+        
+        if field_type == "INTEGER":
+            for idx, v in df[col].items():
+                if pd.isna(v):
+                    continue
+                # Целое: "42", "42.0", "3.63e+17" (если дробная часть нулевая)
+                try:
+                    d = Decimal(str(v).strip().replace(",", "."))
+                    if not d.is_finite() or d != d.to_integral_value():
+                        raise ValueError
+                except (InvalidOperation, ValueError, TypeError):
+                    issues.append(_i("ROW", "chk_decimal", 
+                        f"{col}: не целое число: {v}", int(idx), table=table_name))
+        
+        elif field_type == "DECIMAL":
+            for idx, v in df[col].items():
+                if pd.isna(v):
+                    continue
+                # Плавающая ставка: название индекса (CBR_KeyRate - RUR) и тенор (1W, 3M) — не число
+                if "floatrate" in col.lower() and re.fullmatch(r"[A-Za-z][A-Za-z0-9 _\-]*|\d+[DWMY]", str(v).strip()):
+                    continue
+                try:
+                    Decimal(str(v).strip().replace(",", "."))
+                except (InvalidOperation, ValueError, TypeError):
+                    issues.append(_i("ROW", "chk_decimal", 
+                        f"{col}: не число: {v}", int(idx), table=table_name))
+        
+        elif field_type == "DATE":
+            for idx, v in df[col].items():
+                if pd.isna(v):
+                    continue
+                v_str = str(v).strip()
+                # Unix-время в секундах (например curr_coupon_date в cbonds_emissions) — корректная дата
+                if re.fullmatch(r"\d{10}", v_str) and 946684800 <= int(v_str) <= 4102444800:
+                    continue
+                if v_str not in {"1900-01-01", "1970-01-01", "5999-12-31"}:
+                    try:
+                        pd.to_datetime(v_str)
+                    except:
+                        issues.append(_i("ROW", "chk_date", 
+                            f"{col}: некорректная дата: {v}", int(idx), table=table_name))
+        
+        elif field_type == "ISIN":
+            for idx, v in df[col].items():
+                if pd.isna(v):
+                    continue
+                # По спецификации (ОРПРР cbonds_stocks п.4): перед проверкой снять суффикс NEW
+                isin = str(v).strip().upper()
+                if isin.endswith("NEW"):
+                    isin = isin[:-3]
+                if not re.fullmatch(r"[A-Z]{2}[A-Z0-9]{9}[0-9]", isin):
+                    issues.append(_i("ROW", "chk_isin", 
+                        f"{col}: неверный ISIN: {v}", int(idx), table=table_name))
+        
+        elif field_type == "CURRENCY":
+            for idx, v in df[col].items():
+                if pd.isna(v):
+                    continue
+                curr = str(v).strip().upper()
+                if curr in ("", "NONE", "NAN", "NULL"):
+                    continue
+                # ISO 4217: буквенный код (RUB, USD) или числовой (643, 810, 156)
+                if not re.fullmatch(r"[A-Z]{3}|\d{3}", curr):
+                    issues.append(_i("ROW", "chk_currency", 
+                        f"{col}: неверный код валюты: {v}", int(idx), table=table_name))
+        
+        elif field_type == "ACCOUNT20":
+            for idx, v in df[col].items():
+                if pd.isna(v):
+                    continue
+                acc = str(v).strip()
+                if not re.fullmatch(r"\d{20}", acc):
+                    issues.append(_i("ROW", "chk_account20", 
+                        f"{col}: счёт должен быть 20 цифр: {v}", int(idx), table=table_name))
+    
+    return issues

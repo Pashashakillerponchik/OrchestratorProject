@@ -1,0 +1,42 @@
+2026-11-30 16:52:42 | orchestrator | INFO | <module> | Логирование инициализировано. Файл: C:\Users\Marat\Downloads\test\logs\orchestrator_20261130_165242.log
+2026-11-30 16:52:42 | api | INFO | <module> | API module loaded
+2026-11-30 16:52:42 | api | INFO | __init__ | OrchestratorAPI initializing...
+2026-11-30 16:52:43 | api | INFO | __init__ | Specification parser and data generator initialized
+2026-11-30 16:52:43 | api | INFO | __init__ | OrchestratorAPI initialized with all routes
+2026-11-30 16:52:43 | api | INFO | run | Starting Flask server on 0.0.0.0:5000, debug=False
+2026-11-30 16:52:52 | api | DEBUG | home | GET / - Loading home page
+2026-11-30 16:52:52 | api | DEBUG | home | dashboard.html loaded successfully
+2026-11-30 16:52:52 | api | DEBUG | dashboard_summary | GET /api/dashboard/summary
+2026-11-30 16:52:52 | api | DEBUG | dashboard_summary | Dashboard summary: total=0, success=0
+2026-11-30 16:52:53 | api | DEBUG | get_tables | GET /api/data/tables
+2026-11-30 16:52:53 | api | DEBUG | get_tables | Found 14 tables in KRS database
+2026-11-30 16:52:53 | api | DEBUG | get_tables | GET /api/data/tables
+2026-11-30 16:52:53 | api | DEBUG | get_tables | Found 14 tables in ORPRR database
+2026-11-30 16:52:54 | api | DEBUG | get_tables | GET /api/data/tables
+2026-11-30 16:52:54 | api | DEBUG | get_tables | Found 14 tables in KRS database
+2026-11-30 16:52:59 | api | DEBUG | generate_data | POST /api/data/generate
+2026-11-30 16:52:59 | api | INFO | generate_data | Generating test data for KRS: 8 tables
+2026-11-30 16:53:00 | api | DEBUG | get_tables | GET /api/data/tables
+2026-11-30 16:53:00 | api | DEBUG | get_tables | Found 14 tables in ORPRR database
+2026-11-30 16:53:01 | api | DEBUG | generate_data | POST /api/data/generate
+2026-11-30 16:53:01 | api | INFO | generate_data | Generating test data for ORPRR: 7 tables
+2026-11-30 16:53:02 | api | DEBUG | dashboard_summary | GET /api/dashboard/summary
+2026-11-30 16:53:02 | api | DEBUG | list_processes | GET /api/data/processes (or /api/processes)
+2026-11-30 16:53:02 | api | DEBUG | dashboard_summary | Dashboard summary: total=0, success=0
+2026-11-30 16:53:02 | api | DEBUG | list_processes | Listed 0 processes (total: 0)
+2026-11-30 16:53:04 | api | INFO | orchestrate | POST /api/validate/orchestrate - Starting orchestration
+2026-11-30 16:53:04 | api | DEBUG | orchestrate | Orchestration request: batch=BATCH_TEST, date=2026-11-30
+2026-11-30 16:53:04 | api | INFO | orchestrate | Loading tables from database
+2026-11-30 16:53:05 | api | INFO | orchestrate | Orchestration completed: status=COMPLETED, total_issues=14
+2026-11-30 16:53:05 | api | DEBUG | list_processes | GET /api/data/processes (or /api/processes)
+2026-11-30 16:53:05 | api | DEBUG | list_processes | Listed 1 processes (total: 1)
+2026-11-30 16:53:06 | api | DEBUG | get_incorrect_records | GET /api/data/incorrect-records
+2026-11-30 16:53:06 | api | DEBUG | get_incorrect_records | KRS issues: 8
+2026-11-30 16:53:06 | api | DEBUG | get_incorrect_records | ORPRR issues: 4
+2026-11-30 16:53:06 | api | INFO | get_incorrect_records | Returned 12 incorrect records
+2026-11-30 16:53:21 | api | DEBUG | get_tables | GET /api/data/tables
+2026-11-30 16:53:21 | api | DEBUG | get_tables | Found 14 tables in KRS database
+2026-11-30 16:53:21 | api | DEBUG | get_tables | GET /api/data/tables
+2026-11-30 16:53:21 | api | DEBUG | get_tables | Found 14 tables in ORPRR database
+2026-11-30 16:53:26 | api | DEBUG | get_table_data | GET /api/data/table-data
+2026-11-30 16:53:26 | api | INFO | get_table_data | Loaded 1 rows from calypso_pao_mortage_amortizatio

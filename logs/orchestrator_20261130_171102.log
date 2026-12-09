@@ -1,0 +1,48 @@
+2026-11-30 17:11:02 | orchestrator | INFO | <module> | Логирование инициализировано. Файл: C:\Users\Marat\Downloads\test\logs\orchestrator_20261130_171102.log
+2026-11-30 17:11:02 | api | INFO | <module> | API module loaded
+2026-11-30 17:11:02 | api | INFO | __init__ | OrchestratorAPI initializing...
+2026-11-30 17:11:02 | api | INFO | __init__ | Specification parser and data generator initialized
+2026-11-30 17:11:02 | api | INFO | __init__ | OrchestratorAPI initialized with all routes
+2026-11-30 17:11:02 | api | INFO | run | Starting Flask server on 0.0.0.0:5000, debug=False
+2026-11-30 17:11:06 | api | DEBUG | home | GET / - Loading home page
+2026-11-30 17:11:06 | api | DEBUG | home | dashboard.html loaded successfully
+2026-11-30 17:11:06 | api | DEBUG | dashboard_summary | GET /api/dashboard/summary
+2026-11-30 17:11:06 | api | DEBUG | dashboard_summary | Dashboard summary: total=0, success=0
+2026-11-30 17:11:07 | api | DEBUG | get_tables | GET /api/data/tables
+2026-11-30 17:11:07 | api | DEBUG | get_tables | Found 14 tables in KRS database
+2026-11-30 17:11:10 | api | DEBUG | generate_data | POST /api/data/generate
+2026-11-30 17:11:10 | api | INFO | generate_data | Generating test data for KRS: 8 tables
+2026-11-30 17:11:10 | api | INFO | generate_data | Table: ukvoodm_fxir_trades_cf, rows=100, error_rate from config=1, errors=None, num_errors=None, final_num_errors=1
+2026-11-30 17:11:10 | api | INFO | generate_data | Inserted 100 rows with 1 errors
+2026-11-30 17:11:10 | api | INFO | generate_data | Table: ukvoodm_fxir_trades_std, rows=100, error_rate from config=1, errors=None, num_errors=None, final_num_errors=1
+2026-11-30 17:11:11 | api | INFO | generate_data | Inserted 100 rows with 1 errors
+2026-11-30 17:11:11 | api | INFO | generate_data | Table: cbonds_trading_grounds_20261022, rows=100, error_rate from config=1, errors=None, num_errors=None, final_num_errors=1
+2026-11-30 17:11:11 | api | INFO | generate_data | Inserted 100 rows with 1 errors
+2026-11-30 17:11:11 | api | INFO | generate_data | Table: cbonds_tradings_202610221706, rows=100, error_rate from config=1, errors=None, num_errors=None, final_num_errors=1
+2026-11-30 17:11:11 | api | INFO | generate_data | Inserted 100 rows with 1 errors
+2026-11-30 17:11:11 | api | INFO | generate_data | Table: cbonds_emission_ratings_2026102, rows=100, error_rate from config=1, errors=None, num_errors=None, final_num_errors=1
+2026-11-30 17:11:11 | api | INFO | generate_data | Inserted 100 rows with 1 errors
+2026-11-30 17:11:11 | api | INFO | generate_data | Table: cbonds_emitent_ratings_20261022, rows=100, error_rate from config=1, errors=None, num_errors=None, final_num_errors=1
+2026-11-30 17:11:11 | api | INFO | generate_data | Inserted 100 rows with 1 errors
+2026-11-30 17:11:11 | api | INFO | generate_data | Table: ads_tis_deriv_secur_positions_d, rows=100, error_rate from config=1, errors=None, num_errors=None, final_num_errors=1
+2026-11-30 17:11:11 | api | INFO | generate_data | Inserted 100 rows with 1 errors
+2026-11-30 17:11:11 | api | INFO | generate_data | Table: ads_tis_securities_portfolio_se, rows=100, error_rate from config=1, errors=None, num_errors=None, final_num_errors=1
+2026-11-30 17:11:11 | api | INFO | generate_data | Inserted 100 rows with 1 errors
+2026-11-30 17:11:13 | api | DEBUG | get_tables | GET /api/data/tables
+2026-11-30 17:11:13 | api | DEBUG | get_tables | Found 14 tables in ORPRR database
+2026-11-30 17:11:14 | api | DEBUG | generate_data | POST /api/data/generate
+2026-11-30 17:11:14 | api | INFO | generate_data | Generating test data for ORPRR: 7 tables
+2026-11-30 17:11:14 | api | INFO | generate_data | Table: calypso_marketdataexportreport_, rows=100, error_rate from config=1, errors=None, num_errors=None, final_num_errors=1
+2026-11-30 17:11:14 | api | INFO | generate_data | Inserted 100 rows with 1 errors
+2026-11-30 17:11:14 | api | INFO | generate_data | Table: cbonds_stocks_202610271422, rows=100, error_rate from config=1, errors=None, num_errors=None, final_num_errors=1
+2026-11-30 17:11:14 | api | INFO | generate_data | Inserted 100 rows with 1 errors
+2026-11-30 17:11:14 | api | INFO | generate_data | Table: v_0409634_v1, rows=100, error_rate from config=1, errors=None, num_errors=None, final_num_errors=1
+2026-11-30 17:11:14 | api | INFO | generate_data | Inserted 100 rows with 1 errors
+2026-11-30 17:11:14 | api | INFO | generate_data | Table: cbonds_emissions_202610271414, rows=100, error_rate from config=1, errors=None, num_errors=None, final_num_errors=1
+2026-11-30 17:11:15 | api | INFO | generate_data | Inserted 100 rows with 1 errors
+2026-11-30 17:11:15 | api | INFO | generate_data | Table: calypso_pao_mortage_amortizatio, rows=100, error_rate from config=1, errors=None, num_errors=None, final_num_errors=1
+2026-11-30 17:11:15 | api | INFO | generate_data | Inserted 100 rows with 1 errors
+2026-11-30 17:11:15 | api | INFO | generate_data | Table: calypso_mrm_qrm_pao_check_livet, rows=100, error_rate from config=1, errors=None, num_errors=None, final_num_errors=1
+2026-11-30 17:11:15 | api | INFO | generate_data | Inserted 100 rows with 1 errors
+2026-11-30 17:11:15 | api | INFO | generate_data | Table: calypso_vtb_securities_position, rows=100, error_rate from config=1, errors=None, num_errors=None, final_num_errors=1
+2026-11-30 17:11:15 | api | INFO | generate_data | Inserted 100 rows with 1 errors
