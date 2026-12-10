@@ -1,0 +1,23 @@
+# зависимости фронтенда
+node_modules/
+src/ui/frontend/node_modules/
+
+# сборка фронтенда (пересобирается командой npm run build)
+src/ui/static/
+
+# Python
+__pycache__/
+*.pyc
+
+# Visual Studio
+.vs/
+*.user
+*.suo
+
+# данные и логи (генерируются при запуске)
+BD/*.db
+logs/
+*.backup.xlsx
+
+# резервные копии
+ui_backup*/
