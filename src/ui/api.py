@@ -256,67 +256,29 @@ class OrchestratorAPI:
     def setup_routes(self):
         """Маршруты API"""
         
+        STATIC_DIR = os.path.join(os.path.dirname(__file__), 'static')
+
         @self.app.route('/', methods=['GET'])
         def home():
-            """Главная страница с дашбордом"""
-            logger.debug("GET / - Loading home page")
-            dashboard_path = os.path.join(os.path.dirname(__file__), 'dashboard.html')
-            if os.path.exists(dashboard_path):
-                try:
-                    with open(dashboard_path, 'r', encoding='utf-8') as f:
-                        logger.debug(" dashboard.html loaded successfully")
-                        return f.read()
-                except Exception as e:
-                    logger.error(f" Error reading dashboard.html: {e}")
-            
-            # Fallback HTML
-            logger.warning("  dashboard.html not found, using fallback HTML")
-            return """
-                <!DOCTYPE html>
-                <html>
-                <head>
-                    <title>Orchestrator Dashboard</title>
-                    <style>
-                        body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; margin: 0; padding: 0; 
-                               background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); min-height: 100vh; 
-                               display: flex; justify-content: center; align-items: center; }
-                        .container { background: white; padding: 50px; border-radius: 10px; text-align: center; 
-                                   box-shadow: 0 10px 40px rgba(0,0,0,0.2); }
-                        h1 { color: #667eea; margin: 0; }
-                        p { color: #666; margin: 10px 0; }
-                        a { display: inline-block; margin-top: 20px; padding: 15px 30px; 
-                           background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); 
-                           color: white; text-decoration: none; border-radius: 5px; font-weight: bold; }
-                        a:hover { transform: translateY(-2px); }
-                    </style>
-                </head>
-                <body>
-                    <div class="container">
-                        <h1> Orchestrator API</h1>
-                        <p>REST API для оркестрации микросервисов КРС и ОРПРР</p>
-                        <a href="/apidocs">📖 API Documentation →</a>
-                    </div>
-                </body>
-                </html>
-                """
-        
+            """Главная страница: React-интерфейс (сборка в src/ui/static)."""
+            index_path = os.path.join(STATIC_DIR, 'index.html')
+            if os.path.exists(index_path):
+                with open(index_path, 'r', encoding='utf-8') as f:
+                    return f.read()
+            logger.warning("  static/index.html not found — выполните сборку фронтенда (npm run build)")
+            return jsonify({'error': 'Фронтенд не собран: выполните npm run build в src/ui/frontend'}), 404
+
         @self.app.route('/dashboard', methods=['GET'])
         def dashboard_page():
-            """Дашборд с визуализацией"""
-            logger.debug("GET /dashboard - Loading dashboard")
-            dashboard_path = os.path.join(os.path.dirname(__file__), 'dashboard.html')
-            if os.path.exists(dashboard_path):
-                try:
-                    with open(dashboard_path, 'r', encoding='utf-8') as f:
-                        logger.info(" Dashboard loaded successfully")
-                        return f.read()
-                except Exception as e:
-                    logger.error(f" Error reading dashboard.html: {e}", exc_info=True)
-                    return jsonify({'error': f'Ошибка загрузки дашборда: {str(e)}'}), 500
-            else:
-                logger.error(f" dashboard.html not found at: {dashboard_path}")
-                return jsonify({'error': f'dashboard.html не найден по пути: {dashboard_path}'}), 404
-        
+            """Дашборд — тот же React-интерфейс."""
+            return home()
+
+        @self.app.route('/assets/<path:filename>', methods=['GET'])
+        def frontend_assets(filename):
+            """Статика собранного фронтенда (JS/CSS)."""
+            from flask import send_from_directory
+            return send_from_directory(os.path.join(STATIC_DIR, 'assets'), filename)
+
         @self.app.route('/api/health', methods=['GET'])
         def db_status():
             """Статус подключения к БД"""
