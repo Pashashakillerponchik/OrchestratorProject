@@ -303,6 +303,9 @@ class OrchestratorAPI:
                 batch_ref = data.get('batch_ref', 'BATCH_001')
                 report_date = data.get('report_date', '2024-07-01')
                 
+                mode = data.get('mode', 'full')
+                if mode not in ('full', 'tables', 'cross'):
+                    return jsonify({'error': f"mode должен быть full, tables или cross, передано: {mode}"}), 400
                 logger.debug(f"  Orchestration request: batch={batch_ref}, date={report_date}")
                 
                 # Если переданы таблицы - используем их
@@ -323,7 +326,7 @@ class OrchestratorAPI:
                             logger.debug(f"    ORPRR table: {table_name} - {len(records)} rows")
                     
                     result = self.orchestrator.process_orchestration_flow(
-                        krs_tables, orprr_tables, report_date, batch_ref
+                        krs_tables, orprr_tables, report_date, batch_ref, mode=mode
                     )
                 else:
                     # Загружаем из БД
@@ -332,7 +335,8 @@ class OrchestratorAPI:
                         krs_tables=None,
                         orprr_tables=None,
                         report_date=report_date,
-                        batch_ref=batch_ref
+                        batch_ref=batch_ref,
+                        mode=mode
                     )
                 
                 logger.info(f" Orchestration completed: status={result['status']}, total_issues={result['summary']['total_issues']}")
@@ -394,6 +398,7 @@ class OrchestratorAPI:
                 service = data.get('service', 'KRS')
                 tables_config = data.get('tables', [])
                 auto_errors = data.get('auto_errors', False)  # Автоматически добавить ошибки
+                all_errors = bool(data.get('all_errors', False))  # ошибки во всех строках и всех колонках
                 
                 if not tables_config:
                     return jsonify({'error': 'tables configuration required'}), 400
@@ -441,6 +446,8 @@ class OrchestratorAPI:
                         num_rows = table_cfg.get('rows', 100)
                         # Получить количество ошибок (может быть 'error_rate' или 'errors' или 'num_errors')
                         num_errors = table_cfg.get('errors') or table_cfg.get('num_errors') or table_cfg.get('error_rate') or default_error_rate
+                        if all_errors:
+                            num_errors = num_rows
                         
                         logger.info(f"  Table: {table_name}, rows={num_rows}, error_rate from config={table_cfg.get('error_rate')}, errors={table_cfg.get('errors')}, num_errors={table_cfg.get('num_errors')}, final_num_errors={num_errors}")
                         
@@ -467,7 +474,7 @@ class OrchestratorAPI:
                             table_name=table_name,
                             columns=columns,
                             num_rows=num_rows,
-                            error_rows=list(error_rows_indices)
+                            error_rows=list(error_rows_indices), all_columns=all_errors
                         )
                         
                         if rows_data:
@@ -684,8 +691,14 @@ class OrchestratorAPI:
                 
                 logger.info(f"  Returned {len(incorrect_data)} incorrect records")
                 
+                cross = process.get('cross_service_issues', []) or []
+                cross_blocking_n = len([c for c in cross if c.get('severity') == 'BLOCK'])
                 return jsonify({
                     'process_id': process_id,
+                    'mode': process.get('mode', 'full'),
+                    'cross': cross,
+                    'cross_count': len(cross),
+                    'cross_blocking': cross_blocking_n,
                     'total_issues': len(incorrect_data),
                     'krs_count': len([i for i in incorrect_data if i['service'] == 'KRS']),
                     'orprr_count': len([i for i in incorrect_data if i['service'] == 'ORPRR']),

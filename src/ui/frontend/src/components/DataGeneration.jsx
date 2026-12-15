@@ -81,12 +81,13 @@ export default function DataGeneration() {
     }
   };
 
-  const generateAll = async () => {
+  const generateAll = async (allErrors = false) => {
     setLoading(true); setError(null); setResult(null);
     try {
       const res = await api.post('/data/generate', {
         service,
         tables: TABLES_BY_SERVICE[service].map((name) => ({ name, rows, error_rate: errors })),
+        all_errors: allErrors,
       });
       if (res.data.success) setResult(res.data);
     } catch (err) {
@@ -196,7 +197,8 @@ export default function DataGeneration() {
             </div>
           </div>
           <div style={{ display: 'flex', gap: 10 }}>
-            <button className="btn btn-primary" style={{ flex: 1 }} onClick={generateAll} disabled={loading}>Generate All Tables</button>
+            <button className="btn btn-primary" style={{ flex: 1 }} onClick={() => generateAll(false)} disabled={loading}>Generate All Tables</button>
+                        <button className="btn btn-secondary" style={{ flex: 1 }} onClick={() => generateAll(true)} disabled={loading}>Generate All with errors (all rows & columns)</button>
             <button className="btn btn-secondary" style={{ flex: 1 }} onClick={reset} disabled={loading}>Reset to Default</button>
           </div>
         </div>

@@ -48,14 +48,14 @@ def chk_report_date_consistency(tables, report_date):
         if vals:
             found[t] = vals
     if not found:
-        return [_iss("WARN", "chk_report_date", "Даты отчёта не найдены ни в одной таблице")]
+        return [_iss("WARN", "chk_report_dates", "Даты отчёта не найдены ни в одной таблице")]
     all_dates = set().union(*found.values())
     issues = []
     if len(all_dates) > 1:
-        issues.append(_iss("BLOCK", "chk_report_date",
+        issues.append(_iss("BLOCK", "chk_report_dates",
             f"Дата отчёта не одна на пакет: {sorted(all_dates)}"))
     if str(report_date) not in all_dates:
-        issues.append(_iss("BLOCK", "chk_report_date",
+        issues.append(_iss("BLOCK", "chk_report_dates",
             f"Дата отчёта {sorted(all_dates)} не совпадает с датой процесса {report_date}"))
     return issues
 

@@ -4,7 +4,7 @@ import { api } from '../api.js';
 const MODES = [
   { mode: 'full', label: 'Полная проверка', cls: 'btn-primary' },
   { mode: 'tables', label: 'Только обычные проверки', cls: 'btn-secondary' },
-  { mode: 'cross', label: 'Только сквозные проверки', cls: 'btn-secondary' },
+  { mode: 'cross', label: 'Только перекрестные проверки', cls: 'btn-secondary' },
 ];
 
 export function RunProcess({ onFinished }) {
