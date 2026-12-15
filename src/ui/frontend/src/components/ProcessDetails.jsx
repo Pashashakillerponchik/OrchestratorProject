@@ -1,3 +1,4 @@
+import { describeCheck } from '../checkDescriptions.js';
 import { useEffect, useMemo, useState } from 'react';
 import { api, escHtml } from '../api.js';
 import MultiSelect from './MultiSelect.jsx';
@@ -55,7 +56,7 @@ function ServiceIssues({ serviceName, issues }) {
     <div className="svc-block">
       <div className="issue-filters">
         <MultiSelect label="Table" values={allTables} selected={selTables} onChange={(v) => { setTables(v); setShown(PAGE); }} />
-        <MultiSelect label="Type" values={allTypes} selected={selTypes} onChange={(v) => { setTypes(v); setShown(PAGE); }} />
+        <MultiSelect label="Type" values={allTypes} selected={selTypes} onChange={(v) => { setTypes(v); setShown(PAGE); }} describe={describeCheck} />
       </div>
 
       <h4 style={{ marginBottom: 12, color: '#333' }}>
@@ -162,6 +163,11 @@ export default function ProcessDetails({ processId, onClose }) {
   const krs = all.filter((i) => i.service === 'KRS');
   const orprr = all.filter((i) => i.service === 'ORPRR');
 
+  // режим процесса: tables — обычные проверки; cross — перекрестные; full — оба
+  const mode = data?.mode || 'full';
+  const showTables = mode !== 'cross';
+  const showCross = mode !== 'tables';
+
   return (
     <div className="modal active" onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
       <div className="modal-content">
@@ -174,12 +180,15 @@ export default function ProcessDetails({ processId, onClose }) {
           {!error && !data && <div className="loading">Loading...</div>}
           {data && (
             <>
+              {showTables && (<>
               <h3>KRS (Credit Reference System)</h3>
               <ServiceIssues serviceName="KRS" issues={krs} />
               <div style={{ marginTop: 24, paddingTop: 24, borderTop: '2px solid #e0e0e0' }}>
                 <h3>ORPRR (Risk Management System)</h3>
                 <ServiceIssues serviceName="ORPRR" issues={orprr} />
               </div>
+              </>)}
+              {showCross && (<>
               <div style={{ marginTop: 24, paddingTop: 24, borderTop: '2px solid #e0e0e0' }}>
                 <h3>Сквозные проверки процесса</h3>
                 <CrossChecks cross={data.cross || []} blocking={data.cross_blocking || 0} />
@@ -188,6 +197,7 @@ export default function ProcessDetails({ processId, onClose }) {
                 <h3>Сверка данных между таблицами</h3>
                 <Consistency processId={processId} />
               </div>
+              </>)}
             </>
           )}
         </div>

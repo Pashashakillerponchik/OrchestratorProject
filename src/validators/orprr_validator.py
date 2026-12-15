@@ -72,6 +72,9 @@ class ORPRRValidator(BaseValidator):
             issues = chk_all_columns_by_type(df, table_name=table_name)
             for issue in issues:
                 result.add_issue(issue)
+            from .table_runner import run_table_checks
+            for issue in run_table_checks(table_name, df):
+                result.add_issue(issue)
             
             # === ПРОВЕРКИ СПЕЦИФИКАЦИИ (уникальность, даты, условная обязательность) ===
             from .spec_checks import run_spec_checks
@@ -161,7 +164,7 @@ class ORPRRValidator(BaseValidator):
             logger.debug(f"    5️⃣  chk_error_value...")
             error_found = False
             for col in df.columns:
-                error_rows = df[df[col] == 'ERROR_VALUE']
+                error_rows = df[(df[col] == 'ERROR_VALUE') | df[col].astype(str).str.contains('###INVALID###VALUE###', na=False)]
                 if len(error_rows) > 0:
                     error_found = True
                     logger.warning(f"        Found ERROR_VALUE in {col}: {len(error_rows)} rows")
@@ -198,7 +201,7 @@ class ORPRRValidator(BaseValidator):
         logger.debug(f"   Issues detail: {[i.to_dict() for i in result.issues[:5]]}{'...' if len(result.issues) > 5 else ''}")
         
         # === СВЕРКА ОДНОЙ ОПЕРАЦИИ МЕЖДУ ТАБЛИЦАМИ СЕРВИСА ===
-        cons_issues, cons_stats = check_service("ОРПРР", tables)
+        cons_issues, cons_stats = [], []  # сверка между таблицами — в режиме cross (оркестратор)
         for issue in cons_issues:
             result.add_issue(issue)
         result.consistency_stats = cons_stats

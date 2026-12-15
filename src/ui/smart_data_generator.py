@@ -228,6 +228,52 @@ def _column_rule(col: str):
     return None
 
 
+
+def _violation_map(table_name: str) -> dict:
+    """Для каждой колонки таблицы — значение, которое нарушает настроенную для неё проверку (CONFIG)."""
+    from ..validators.table_runner import CONFIG as _CFG
+    cfg = _CFG.get(table_name, {})
+    v = {}
+    def put(cols, val):
+        for c in cols:
+            v.setdefault(c, val)
+    put(cfg.get('empty', []), None)
+    put(cfg.get('not_null', []), None)
+    for key in cfg.get('unique', []):
+        put(key, 'DUP')                                      # одинаковое значение во всех строках -> дубли
+    for left, op, right in cfg.get('date_order', []):
+        put([left], '2030-01-01'); put([right], '2020-01-01')  # left > right
+    for left, op, right in cfg.get('compare', []):
+        put([left], '2'); put([right], '1')                    # left > right
+    if cfg.get('bid_ask'):
+        b, a = cfg['bid_ask']
+        put([b], '2'); put([a], '1')                           # bid > ask
+    for c in cfg.get('isin', []):
+        put([c], 'BADISIN')
+    for c in cfg.get('currency', []):
+        put([c], 'ZZ1')
+    for c in cfg.get('account20', []):
+        put([c], '123')
+    for c in cfg.get('inn', []):
+        put([c], '123')
+    for c in cfg.get('lei', []):
+        put([c], 'BAD')
+    for c in cfg.get('mic', []):
+        put([c], 'mic1')
+    for c in cfg.get('url', []):
+        put([c], 'ftp://x')
+    for c in cfg.get('text', []):
+        put([c], ' x ')
+    for c in cfg.get('numeric_text', []):
+        put([c], 'abc')
+    for c in cfg.get('batch_ref', []):
+        put([c], 'bad')
+    for c in cfg.get('single_value', []):
+        put([c], 'ALT')                                        # разные значения в строках -> не одно значение
+    for c in cfg.get('decimal_cols', []) + cfg.get('date_cols', []):
+        put([c], '###INVALID###VALUE###')
+    return v
+
 class SharedPool:
     """Значения, одинаковые по смыслу во всех таблицах одного запуска:
     сделка (dealnumber), ISIN, валюта, дата отчёта, batch_ref."""
@@ -353,11 +399,21 @@ class SmartDataGenerator:
         
         return row_dict
     
-    def generate_rows(self, table_name: str, columns: List[str], num_rows: int, error_rows: List[int] = None) -> List[Dict[str, Any]]:
+    @staticmethod
+    def _corrupt_value(col: str, violations: dict = None, row_idx: int = 0):
+        """Испорченное значение: нарушение настроенной проверки колонки, иначе маркер (типизированные) / NULL."""
+        if violations and col in violations:
+            if violations[col] == 'ALT':
+                return 'V1' if row_idx % 2 == 0 else 'V2'
+            return violations[col]
+        return None if get_field_type(col) == 'STRING' else '###INVALID###VALUE###'
+
+    def generate_rows(self, table_name: str, columns: List[str], num_rows: int, error_rows: List[int] = None, all_columns: bool = False) -> List[Dict[str, Any]]:
         """Генерировать множество строк с опциональной инъекцией ошибок"""
         rows = []
         error_rows = error_rows or []
         
+        violations = _violation_map(table_name) if all_columns else {}
         # Определить валидируемые колонки (DATE, DECIMAL, INTEGER)
         validatable_cols = [col for col in columns if get_field_type(col) in ['DATE', 'DECIMAL', 'INTEGER', 'ISIN']]
         
@@ -365,7 +421,10 @@ class SmartDataGenerator:
             row_dict = self.generate_row(table_name, columns, row_idx)
             
             # Инъектировать ошибку ТОЛЬКО в валидируемые колонки
-            if row_idx in error_rows and validatable_cols:
+            if all_columns:
+                for col in columns:
+                    row_dict[col] = self._corrupt_value(col, violations, row_idx)
+            elif row_idx in error_rows and validatable_cols:
                 col_to_corrupt = random.choice(validatable_cols)
                 row_dict[col_to_corrupt] = '###INVALID###VALUE###'
             

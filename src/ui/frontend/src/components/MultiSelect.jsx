@@ -1,7 +1,7 @@
 import { useState } from 'react';
 
 // Выпадающий список с мультивыбором (Table / Type в Process Details)
-export default function MultiSelect({ label, values, selected, onChange }) {
+export default function MultiSelect({ label, values, selected, onChange, describe }) {
   const [open, setOpen] = useState(false);
   const all = values.length;
   const sel = selected.length;
@@ -23,6 +23,7 @@ export default function MultiSelect({ label, values, selected, onChange }) {
         {values.map((v) => (
           <label key={v}>
             <input type="checkbox" checked={selected.includes(v)} onChange={() => toggleValue(v)} /> {v}
+            {describe && describe(v) !== v && <span style={{ color: '#666' }}> — {describe(v)}</span>}
           </label>
         ))}
         <div className="ms-actions">

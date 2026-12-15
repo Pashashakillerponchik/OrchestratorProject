@@ -12,6 +12,21 @@ def _i(sev, check, msg, row=None, table=None):
     """Вспомогательная функция для создания Issue"""
     return Issue(sev, check, msg, row, table=table)
 
+
+def _as(issues, name):
+    """Вернуть Issue под именем проверки, которую вызвали (а не внутренней, например chk_regex)."""
+    for i in issues:
+        i.check = name
+    return issues
+
+
+def _int_or_none(v):
+    """int(v) или None, если значение не целое (например, маркер ошибки)."""
+    try:
+        return int(float(str(v)))
+    except (TypeError, ValueError):
+        return None
+
 def _isin_ok(isin: str) -> bool:
     """Проверка корректности ISIN (ISO 6166: формат + контрольная цифра Luhn)"""
     if not isinstance(isin, str):
@@ -170,7 +185,7 @@ def chk_date(df, cols, allow_stub=False, table_name=""):
         unix_ok = unix_ok & s.apply(lambda v: isinstance(v, str) and v.isdigit() and len(v) == 10 and 946684800 <= int(v) <= 4102444800)
         # Заглушки Cbonds (None / пусто) — не дата, а отсутствие значения
         not_null = s.notna() & ~s.str.strip().str.upper().isin(["NONE", "NULL", "NAN", ""])
-        bad = df[not_null & ~s.isin(stubs) & ~unix_ok.astype(bool) & pd.to_datetime(s, errors="coerce").isna()]
+        bad = df[not_null & ~s.isin(stubs) & ~unix_ok.astype(bool) & pd.to_datetime(s, errors="coerce", format="mixed").isna()]
         for bad_idx in bad.index:
             issues.append(_i("ROW", "chk_date", 
                 f"{c}: некорректная дата", int(bad_idx), table=table_name))
@@ -186,8 +201,8 @@ def chk_date_order(df, pairs, table_name=""):
             issues.append(_i("BLOCK", "chk_date_order", 
                 f"Нет колонок {left}/{right}", table=table_name))
             continue
-        l = pd.to_datetime(df[left], errors="coerce")
-        r = pd.to_datetime(df[right], errors="coerce")
+        l = pd.to_datetime(df[left], errors="coerce", format="mixed")
+        r = pd.to_datetime(df[right], errors="coerce", format="mixed")
         mask = {"<=": l <= r, "<": l < r, ">=": l >= r, ">": l > r, "=": l == r}[op]
         bad = df[~(mask | l.isna() | r.isna())]
         if len(bad):
@@ -204,10 +219,10 @@ def chk_scd2_asof(df, report_date, from_col="odseffective_from_dt", to_col="odse
         if any(c not in df.columns for c in [from_col, to_col, deleted_col]):
             return [_i("BLOCK", "chk_scd2_asof", "Нет колонок SCD2", table=table_name)]
         
-        f = pd.to_datetime(df[from_col], errors="coerce")
-        t = pd.to_datetime(df[to_col], errors="coerce")
+        f = pd.to_datetime(df[from_col], errors="coerce", format="mixed")
+        t = pd.to_datetime(df[to_col], errors="coerce", format="mixed")
         try:
-            rd = pd.to_datetime(report_date)
+            rd = pd.to_datetime(report_date, format="mixed")
         except:
             return [_i("WARN", "chk_scd2_asof", f"Некорректная дата отчёта {report_date}", table=table_name)]
         
@@ -240,8 +255,8 @@ def chk_scd2_open(df, active_col="odsis_active_flg", deleted_col="odsdeleted_flg
         deleted = row[deleted_col]
         to_dt = row[to_col]
         
-        active_ok = (pd.notna(active) and int(active) == 1) if not pd.isna(active) else False
-        deleted_ok = (pd.notna(deleted) and int(deleted) == 0) if not pd.isna(deleted) else True
+        active_ok = (pd.notna(active) and _int_or_none(active) == 1) if not pd.isna(active) else False
+        deleted_ok = (pd.notna(deleted) and _int_or_none(deleted) == 0) if not pd.isna(deleted) else True
         to_ok = (pd.notna(to_dt) and str(to_dt) == "5999-12-31") if not pd.isna(to_dt) else False
         
         if not (active_ok and deleted_ok and to_ok):
@@ -357,9 +372,9 @@ def chk_isin(df, col, strip_new=False, table_name=""):
 # A20: Проверка кода валюты
 def chk_currency(df, col, allowed=None, table_name=""):
     """A20: Проверка кода валюты ISO 4217 (3 буквы) и домена"""
-    issues = chk_regex(df, col, r"^[A-Z]{3}$", allow_null=False, table_name=table_name)
+    issues = _as(chk_regex(df, col, r"^[A-Z]{3}$", allow_null=False, table_name=table_name), "chk_currency")
     if allowed is not None and col in df.columns:
-        issues.extend(chk_domain(df, col, allowed, table_name=table_name))
+        issues.extend(_as(chk_domain(df, col, allowed, table_name=table_name), "chk_currency"))
     return issues
 
 
@@ -460,7 +475,7 @@ def chk_text_trim(df, col, table_name=""):
 # A26: Проверка числового текста
 def chk_numeric_text(df, col, table_name=""):
     """A26: Проверка что текстовое поле содержит только числа"""
-    return chk_decimal(df, col, allow_null=False, table_name=table_name)
+    return _as(chk_decimal(df, col, allow_null=False, table_name=table_name), "chk_numeric_text")
 
 
 # A27: Проверка полноты пакета
@@ -529,19 +544,19 @@ def chk_inn(df, col, table_name=""):
 # A30: Проверка LEI
 def chk_lei(df, col, table_name=""):
     """A30: Проверка LEI (20 символов: 18 буквенно-цифровых + 2 цифры)"""
-    return chk_regex(df, col, r"^[A-Z0-9]{18}[0-9]{2}$", allow_null=True, table_name=table_name)
+    return _as(chk_regex(df, col, r"^[A-Z0-9]{18}[0-9]{2}$", allow_null=True, table_name=table_name), "chk_lei")
 
 
 # A31: Проверка MIC кода
 def chk_mic(df, col, table_name=""):
     """A31: Проверка MIC кода биржи (4 буквы, ISO 10383)"""
-    return chk_regex(df, col, r"^[A-Z]{4}$", allow_null=True, table_name=table_name)
+    return _as(chk_regex(df, col, r"^[A-Z]{4}$", allow_null=True, table_name=table_name), "chk_mic")
 
 
 # A32: Проверка URL
 def chk_url(df, col, table_name=""):
     """A32: Проверка что URL начинается с http:// или https://"""
-    return chk_regex(df, col, r"^https?://", allow_null=True, table_name=table_name)
+    return _as(chk_regex(df, col, r"^https?://", allow_null=True, table_name=table_name), "chk_url")
 
 
 # A33: Сравнение двух колонок
@@ -737,7 +752,7 @@ def chk_all_columns_by_type(df, table_name=""):
                     continue
                 if v_str not in {"1900-01-01", "1970-01-01", "5999-12-31"}:
                     try:
-                        pd.to_datetime(v_str)
+                        pd.to_datetime(v_str, format="mixed")
                     except:
                         issues.append(_i("ROW", "chk_date", 
                             f"{col}: некорректная дата: {v}", int(idx), table=table_name))

@@ -61,7 +61,7 @@ export default function ViewData() {
         {data && (
           <div className="card">
             <h3>{table.service} - {table.name}</h3>
-            <p style={{ color: '#666', marginBottom: 12, fontSize: 12 }}>{data.row_count} rows, {data.columns.length} columns</p>
+            <p style={{ color: '#666', marginBottom: 12, fontSize: 12 }}>{data.data.length} rows, {data.columns.length} columns</p>
             <p style={{ color: '#666', fontSize: 12, marginBottom: 8 }}>Use horizontal scroll to view all columns</p>
             <div className="table-wrapper">
               <table>

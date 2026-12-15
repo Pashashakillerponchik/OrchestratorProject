@@ -11,7 +11,6 @@ from pathlib import Path
 
 from ..validators.krs_validator import KRSValidator
 from ..validators.orprr_validator import ORPRRValidator
-from ..validators.checks import chk_cross_service_dates, chk_data_lineage_completeness
 from ..models.validation_result import ValidationResult
 from ..models.issue import Issue
 from ..db.db_loader import KRSDataLoader, ORPRRDataLoader, ServiceRunLogger
@@ -142,50 +141,12 @@ class Orchestrator:
             'positions': 'value_date'
         }
         
-        issues.extend(chk_cross_service_dates(
-            {**krs_tables, **orprr_tables},
-            krs_date_cols,
-            orprr_date_cols,
-            report_date
-        ))
         
         # Сквозные проверки по спецификации (п.1–11)
         from ..validators.cross_checks import run_cross_checks
         issues.extend(run_cross_checks(krs_tables or {}, orprr_tables or {}, report_date))
 
-        # Data Lineage: проверка отслеживания данных
-        # Пример: КРС ISIN -> ОРПРР positions
-        # ИСПРАВЛЕНИЕ: Проверяем наличие таблиц и колонок перед доступом
-        securities_table = None
-        positions_table = None
-        
-        for table_name, df in krs_tables.items():
-            if hasattr(df, 'columns') and 'isin' in df.columns:
-                securities_table = df
-                break
-        
-        for table_name, df in orprr_tables.items():
-            if hasattr(df, 'columns') and 'product_code_isin' in df.columns:
-                positions_table = df
-                break
-        
-        if securities_table is not None and positions_table is not None:
-            try:
-                krs_isins = set(securities_table['isin'].dropna().unique())
-                orprr_isins = set(positions_table['product_code_isin'].dropna().unique())
-                
-                missing_isins = krs_isins - orprr_isins
-                if missing_isins and len(krs_isins) > 0:
-                    loss_rate = len(missing_isins) / len(krs_isins)
-                    if loss_rate > 0.1:  # > 10% потери
-                        issues.append(Issue(
-                            "WARN", "chk_data_lineage",
-                            f"  ISIN потеря данных: {len(missing_isins)} из {len(krs_isins)} ISINs не найдены в ОРПРР",
-                            table="securities/positions"
-                        ))
-            except Exception as e:
-                logger.error(f"Ошибка при проверке ISIN: {e}")
-        
+
         status = "SUCCESS" if not issues else ("FAILED" if any(i.is_blocking() for i in issues) else "SUCCESS")
         self.log_step(process_id, "CROSS_SERVICE_VALIDATION", status, 
             f"{len(issues)} проблем найдено")
@@ -196,11 +157,18 @@ class Orchestrator:
                                    krs_tables: Optional[Dict[str, pd.DataFrame]] = None,
                                    orprr_tables: Optional[Dict[str, pd.DataFrame]] = None,
                                    report_date: str = "2024-07-01",
-                                   batch_ref: str = "BATCH_001") -> Dict:
+                                   batch_ref: str = "BATCH_001",
+                                   mode: str = "full") -> Dict:
         """Основной оркестрационный процесс"""
         
         # 1. Начать процесс
         process_id = self.start_process(batch_ref, report_date)
+        # режимы: full — всё; tables — только проверки таблиц; cross — сквозные и сверка между таблицами
+        if mode not in ("full", "tables", "cross"):
+            raise ValueError(f"mode должен быть full, tables или cross, передано: {mode}")
+        run_tables = mode in ("full", "tables")
+        run_cross = mode in ("full", "cross")
+        self.process_registry[process_id]["mode"] = mode
         
         # 2. Загрузить данные (из БД если не предоставлены параметры)
         self.log_step(process_id, "LOAD_KRS_DATA", "RUNNING", "")
@@ -215,7 +183,7 @@ class Orchestrator:
         
         # 3. Валидация КРС
         try:
-            krs_result = self.validate_krs(krs_tables if krs_tables else {}, report_date, batch_ref, process_id)
+            krs_result = self.validate_krs(krs_tables if krs_tables else {}, report_date, batch_ref, process_id) if run_tables else ValidationResult()
         except Exception as e:
             logger.error(f"Ошибка валидации КРС: {str(e)}")
             krs_result = ValidationResult()
@@ -223,7 +191,7 @@ class Orchestrator:
         
         # 4. Валидация ОРПРР
         try:
-            orprr_result = self.validate_orprr(orprr_tables if orprr_tables else {}, report_date, batch_ref, process_id)
+            orprr_result = self.validate_orprr(orprr_tables if orprr_tables else {}, report_date, batch_ref, process_id) if run_tables else ValidationResult()
         except Exception as e:
             logger.error(f"Ошибка валидации ОРПРР: {str(e)}")
             orprr_result = ValidationResult()
@@ -231,11 +199,24 @@ class Orchestrator:
         
         # 5. Сквозные проверки
         try:
-            cross_issues = self.cross_service_validation(krs_tables if krs_tables else {}, orprr_tables if orprr_tables else {}, report_date, process_id)
+            cross_issues = self.cross_service_validation(krs_tables if krs_tables else {}, orprr_tables if orprr_tables else {}, report_date, process_id) if run_cross else []
         except Exception as e:
             logger.error(f"Ошибка сквозных проверок: {str(e)}")
             cross_issues = []
         
+        # 5b. Перекрёстные проверки: сверка одной операции между таблицами (режимы full и cross)
+        if run_cross:
+            from ..validators.consistency import check_service
+            for svc_name, svc_tables, svc_result in (("КРС", krs_tables, krs_result), ("ОРПРР", orprr_tables, orprr_result)):
+                if svc_tables:
+                    try:
+                        cons_issues, cons_stats = check_service(svc_name, svc_tables)
+                        for issue in cons_issues:
+                            svc_result.add_issue(issue)
+                        svc_result.consistency_stats = cons_stats
+                    except Exception as e:
+                        logger.error(f"Ошибка сверки {svc_name}: {e}")
+
         # 6. Определить статус
         blocking_issues = (
             krs_result.blocking_issues + 

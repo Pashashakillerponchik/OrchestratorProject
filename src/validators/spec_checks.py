@@ -96,7 +96,7 @@ def chk_stub_none(df, table_name):
     """Текстовая заглушка '(None)' должна быть NULL (спецификация, позиции vtb)."""
     issues = []
     for col in df.columns:
-        if df[col].dtype != object:
+        if not (pd.api.types.is_object_dtype(df[col]) or pd.api.types.is_string_dtype(df[col])):
             continue
         s = df[col].astype('string')
         bad = df[s.str.strip() == '(None)']
