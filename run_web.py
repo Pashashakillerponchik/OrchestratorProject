@@ -44,6 +44,9 @@ def load_excel_to_db():
 
 def _to_text(v, col):
     """Привести значение ячейки к строке без научной записи (для счетов и CSN)."""
+    if col == "cur_code" and v is not None and str(v).strip().replace(".0", "").isdigit():
+        # числовой код ISO 4217 всегда трёхзначный: Excel теряет ведущие нули (12 -> 012)
+        return str(int(float(v))).zfill(3)
     if v is None:
         return None
     if isinstance(v, float):
@@ -52,6 +55,16 @@ def _to_text(v, col):
         from decimal import Decimal
         return format(Decimal(repr(v)), "f")
     return str(v)
+
+
+def _full_table_name(sheet, allowed_tables):
+    """Имя листа Excel (≤31 символа) -> полное имя таблицы из конфигурации."""
+    if sheet in allowed_tables:
+        return sheet
+    for t in allowed_tables:
+        if t.startswith(sheet):
+            return t
+    return sheet
 
 
 def _load_excel_file(excel_file, db_file, service_name, allowed_tables):
@@ -81,6 +94,7 @@ def _load_excel_file(excel_file, db_file, service_name, allowed_tables):
         
         for sheet_name in wb.sheetnames:
             ws = wb[sheet_name]
+            sheet_name = _full_table_name(sheet_name, allowed_tables)  # Excel обрезает имя листа до 31 символа
             
             # Получить заголовки
             headers = []
@@ -114,8 +128,8 @@ def _load_excel_file(excel_file, db_file, service_name, allowed_tables):
             for row in rows_data:
                 padded_row = list(row) + [None] * (len(headers) - len(row))
                 # Счета и CSN читаем как строку без экспоненты (float из Excel терял разряды)
-                _TEXT_COLS = {"cashflowaccount", "acc52601", "acc52602", "acc_claim", "acc_liability", "acc_52602", "account", "odseffective_from_csn", "odseffective_to_csn"}
-                padded_row = [_to_text(v, headers[j]) if headers[j] in _TEXT_COLS else (str(v) if v is not None else None) for j, v in enumerate(padded_row[:len(headers)])]
+                _TEXT_COLS = {"cashflowaccount", "acc52601", "acc52602", "acc_claim", "acc_liability", "acc_52602", "account", "odseffective_from_csn", "odseffective_to_csn", "cur_code"}
+                padded_row = [_to_text(v, headers[j]) if headers[j] in _TEXT_COLS else (str(v) if v is not None else None) for j, v in ((j, None if x == "(None)" else x) for j, x in enumerate(padded_row[:len(headers)]))]
                 cursor.execute(insert_sql, padded_row)
             
             logger.info(f"  📊 {sheet_name}: {len(rows_data)} rows")
@@ -139,8 +153,7 @@ def main():
     """Запустить веб-приложение"""
     logger.info("🚀 Инициализация оркестратора...")
     
-    # Загрузить Excel данные ОДИН РАЗ при старте
-    load_excel_to_db()
+    # Excel -> БД выполняет api.run() (restore_from_excel), общий для всех точек входа
     
     # Импортировать оркестратор
     from src.orchestrator.orchestrator import Orchestrator

@@ -42,17 +42,17 @@ CONFIG = {
         not_null=['id'], unique=[['id']], date_cols=['date', 'operdate'],
         inn=['emitent_inn'], lei=['emitent_lei']),
     'ads_tis_deriv_secur_positions_d': dict(
-        not_null=['rec_num', 'isin'], unique=[['rec_num', 'ticket', 'deal_id_kondor']], isin=['isin'],
+        not_null=['rec_num', 'isin'], unique=[['rec_num', 'ticket', 'deal_id_kondor']], isin_format=['isin'],
         date_cols=['dealdate', 'maturitydate'], date_order=[('dealdate', '<=', 'maturitydate')],
         decimal_cols=['marketvalue'], account20=['acc_claim', 'acc_liability']),
     'ads_tis_securities_portfolio_se': dict(
-        not_null=['isin', 'account'], unique=[['isin', 'account', 'rec_num']], isin=['isin'],
+        not_null=['isin', 'account'], unique=[['isin', 'account', 'rec_num']], isin_format=['isin'],
         inn=['inn'], account20=['account'], date_cols=['report_date'], decimal_cols=['amount', 'volume']),
     'calypso_marketdataexportreport_': dict(
         not_null=['name'], unique=[['name']], isin=['isin'], date_cols=['value_date', 'date'],
         decimal_cols=['bid', 'ask', 'mid'], bid_ask=('bid', 'ask')),
     'cbonds_stocks_202610271422': dict(
-        not_null=['id', 'isin'], unique=[['id', 'updating_date']], isin=['isin'],
+        not_null=['id', 'isin'], unique=[['id', 'updating_date']], isin=['isin'], isin_strip_new=True,
         date_cols=['created_at', 'updating_date', 'operdate'],
         inn=['emitent_inn'], lei=['emitent_lei'], decimal_cols=['free_float']),
     'cbonds_emissions_202610271414': dict(
@@ -79,14 +79,22 @@ CONFIG = {
 }
 
 
+# Колонки, где отрицательные значения штатны (выплаты, переоценка, короткие позиции, ставки)
+SIGNED_COLS = {'cashflowamount', 'marketvalue', 'npv', 'quantity', 'position_quantity',
+               'bid', 'ask', 'mid', 'cb_rate'}
+
+
 def _full_name(table_name: str) -> str:
     """Короткий ключ загрузчика (cf, positions…) -> полное имя таблицы, по которому написан CONFIG."""
-    from ..db.db_loader import KRSDataLoader, ORPRRDataLoader
+    try:
+        from ..db.db_loader import KRSDataLoader, ORPRRDataLoader
+    except Exception:           # нет загрузчика — работаем с тем именем, что пришло
+        return table_name
     names = {**KRSDataLoader.TABLE_NAMES, **ORPRRDataLoader.TABLE_NAMES}
     return names.get(table_name, table_name)
 
 
-def run_table_checks(table_name: str, df: pd.DataFrame):
+def run_table_checks(table_name: str, df: pd.DataFrame, report_date: str = "2024-10-01"):
     """Все применимые проверки A2–A34 для одной таблицы. Возвращает список Issue."""
     table_name = _full_name(table_name)
     cfg = CONFIG.get(table_name, {})
@@ -96,19 +104,21 @@ def run_table_checks(table_name: str, df: pd.DataFrame):
     if cfg.get('not_null'):
         issues += _run(C.chk_not_null, df, cfg['not_null'], table_name=table_name)               # A5
     for key in cfg.get('unique', []):
-        issues += _run(C.chk_unique, df, key, table_name=table_name)                             # A6
+        issues += _run(C.chk_unique, C.scd2_current(df, report_date), key, table_name=table_name)   # среди актуальных версий SCD2                             # A6
     for col in cfg.get('batch_ref', []):
         issues += _run(C.chk_batch_ref, df, col=col, table_name=table_name)                      # A24
     for col in cfg.get('decimal_cols', []):
-        issues += _run(C.chk_decimal, df, col, min_value=0, table_name=table_name)               # A9
+        # NULL — ошибка только для обязательных полей (их ловит A5); знак — только где он не бывает отрицательным
+        issues += _run(C.chk_decimal, df, col, min_value=None if col in SIGNED_COLS else 0,
+                       allow_null=col not in cfg.get('not_null', []), table_name=table_name)    # A9
     for col in cfg.get('date_cols', []):
         issues += _run(C.chk_date, df, [col], table_name=table_name)                             # A10
     for left, op, right in cfg.get('date_order', []):
         issues += _run(C.chk_date_order, df, [(left, op, right)], table_name=table_name)         # A11
-    if cfg.get('expected_scd2') and all(c in df.columns for c in
-            ['odseffective_from_dt', 'odseffective_to_dt', 'odsdeleted_flg']):
-        issues += _run(C.chk_scd2_asof, df, '2024-10-01', table_name=table_name)                 # A12
-        issues += _run(C.chk_scd2_open, df, table_name=table_name)                               # A13
+    if all(c in df.columns for c in ['odseffective_from_dt', 'odseffective_to_dt', 'odsdeleted_flg']):
+        issues += _run(C.chk_scd2_asof, df, report_date, table_name=table_name)   # A12
+        if 'odsis_active_flg' in df.columns:                                       # без флага A13 давал ложный BLOCK
+            issues += _run(C.chk_scd2_open, df, report_date=report_date, table_name=table_name)   # A13
     for col in cfg.get('single_value', []):
         issues += _run(C.chk_single_value, df, col, table_name=table_name)                       # A14
     for col in cfg.get('account20', []):
@@ -116,7 +126,8 @@ def run_table_checks(table_name: str, df: pd.DataFrame):
     for col in cfg.get('currency', []):
         issues += _run(C.chk_currency, df, col, table_name=table_name)                           # A20
     for col in cfg.get('isin', []):
-        issues += _run(C.chk_isin, df, col, table_name=table_name)                               # A19
+        issues += _run(C.chk_isin, df, col, strip_new=cfg.get('isin_strip_new', False),
+                       table_name=table_name)                                                    # A19
     if cfg.get('bid_ask'):
         b, a = cfg['bid_ask']
         issues += _run(C.chk_bid_ask, df, b, a, table_name=table_name)                           # A18
@@ -126,6 +137,8 @@ def run_table_checks(table_name: str, df: pd.DataFrame):
         issues += _run(C.chk_lei, df, col, table_name=table_name)                                # A30
     for col in cfg.get('mic', []):
         issues += _run(C.chk_mic, df, col, table_name=table_name)                                # A31
+    for col in cfg.get('isin_format', []):
+        issues += _run(C.chk_isin_format, df, col, table_name=table_name)  # A19: формат без контрольной суммы
     for col in cfg.get('url', []):
         issues += _run(C.chk_url, df, col, table_name=table_name)                                # A32
     for left, op, right in cfg.get('compare', []):

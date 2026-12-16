@@ -3,6 +3,7 @@
 ID: A2 - A34 + базовые функции
 """
 import re
+from datetime import datetime
 import pandas as pd
 from decimal import Decimal, InvalidOperation
 from typing import List, Callable, Dict
@@ -27,6 +28,54 @@ def _int_or_none(v):
     except (TypeError, ValueError):
         return None
 
+_BLANK = {"", "none", "null", "nan", "nat"}
+_DATE_STUBS = {"1900-01-01", "1970-01-01", "5999-12-31"}
+
+
+def _is_blank(v) -> bool:
+    """NULL или текстовая заглушка ('', 'None', 'NULL', 'nan') — отсутствие значения."""
+    try:
+        if pd.isna(v):
+            return True
+    except (TypeError, ValueError):
+        pass
+    return str(v).strip().lower() in _BLANK
+
+
+def _is_unix_ts(v) -> bool:
+    """Unix-время в секундах (10 цифр, 2000..2100)."""
+    return isinstance(v, str) and v.isdigit() and len(v) == 10 and 946684800 <= int(v) <= 4102444800
+
+
+def _valid_iso(v) -> bool:
+    try:
+        datetime.strptime(str(v).strip()[:10], "%Y-%m-%d")
+        return True
+    except ValueError:
+        return False
+
+
+def _to_ts(s) -> pd.Series:
+    """Безопасный парсинг дат. Даты вне диапазона pandas (5999-12-31) НЕ становятся NaT:
+    в pandas 2.x они выпадали из pd.to_datetime и все такие строки считались ошибочными."""
+    s = pd.Series(s).astype("string")
+    out = pd.to_datetime(s, errors="coerce", format="mixed")
+    far = (out.isna() & s.str.match(r"^\d{4}-\d{2}-\d{2}").fillna(False)).astype(bool)
+    if far.any():
+        ok = s[far].map(_valid_iso).astype(bool)
+        try:
+            out = out.astype("datetime64[ns]")
+        except (ValueError, TypeError, OverflowError):
+            out = out.astype(object)
+        out.loc[ok[ok].index] = pd.Timestamp.max
+    return out
+
+
+# Внутренние коды банка в поле ISIN (VTB000001340): VTB — префикс банка, а не код страны,
+# контрольная сумма Luhn не применима. Для них проверяется только формат.
+INTERNAL_ISIN_PREFIXES = ("VTB",)
+
+
 def _isin_ok(isin: str) -> bool:
     """Проверка корректности ISIN (ISO 6166: формат + контрольная цифра Luhn)"""
     if not isinstance(isin, str):
@@ -34,6 +83,8 @@ def _isin_ok(isin: str) -> bool:
     isin = isin.strip().upper()
     if not re.fullmatch(r"[A-Z]{2}[A-Z0-9]{9}[0-9]", isin):
         return False
+    if isin.startswith(INTERNAL_ISIN_PREFIXES):
+        return True
     # буквы -> два числа (A=10 .. Z=35), цифры -> как есть
     expanded = "".join(str(ord(ch) - 55) if ch.isalpha() else ch for ch in isin)
     total = 0
@@ -118,7 +169,8 @@ def chk_regex(df, col, pattern, allow_null=False, table_name=""):
     issues = []
     s = df[col].astype("string")
     if allow_null:
-        mask = s.notna() & ~s.str.fullmatch(pattern)
+        blank = s.isna() | s.str.strip().str.lower().isin(_BLANK)      # 'NULL'/'None' как текст — тоже пусто
+        mask = ~blank & ~s.str.fullmatch(pattern).fillna(False).astype(bool)
     else:
         mask = s.isna() | ~s.str.fullmatch(pattern)
     bad = df[mask]
@@ -149,12 +201,14 @@ def chk_decimal(df, col, min_value=None, max_value=None, allow_null=False, table
         return [_i("BLOCK", "chk_decimal", f"Нет колонки {col}", table=table_name)]
     issues = []
     for idx, v in df[col].items():
-        if pd.isna(v):
+        if _is_blank(v):
             if not allow_null:
                 issues.append(_i("ROW", "chk_decimal", f"{col}: NULL", int(idx), table=table_name))
             continue
         try:
-            d = Decimal(str(v).replace(",", "."))
+            d = Decimal(str(v).strip().replace(",", "."))
+            if not d.is_finite():          # NaN/Infinity: сравнение с Decimal бросало InvalidOperation
+                raise InvalidOperation
         except (InvalidOperation, ValueError):
             issues.append(_i("ROW", "chk_decimal", 
                 f"{col}: не число: {v}", int(idx), table=table_name))
@@ -181,11 +235,10 @@ def chk_date(df, cols, allow_stub=False, table_name=""):
             continue
         s = df[c].astype("string")
         # Unix-время в секундах (например curr_coupon_date в cbonds_emissions) — корректная дата
-        unix_ok = s.str.fullmatch(r"\d{10}").fillna(False) & s.str.fullmatch(r"\d{10}").fillna(False)
-        unix_ok = unix_ok & s.apply(lambda v: isinstance(v, str) and v.isdigit() and len(v) == 10 and 946684800 <= int(v) <= 4102444800)
+        unix_ok = s.map(_is_unix_ts).astype(bool)
         # Заглушки Cbonds (None / пусто) — не дата, а отсутствие значения
         not_null = s.notna() & ~s.str.strip().str.upper().isin(["NONE", "NULL", "NAN", ""])
-        bad = df[not_null & ~s.isin(stubs) & ~unix_ok.astype(bool) & pd.to_datetime(s, errors="coerce", format="mixed").isna()]
+        bad = df[not_null & ~s.isin(stubs) & ~unix_ok & _to_ts(s).isna()]
         for bad_idx in bad.index:
             issues.append(_i("ROW", "chk_date", 
                 f"{c}: некорректная дата", int(bad_idx), table=table_name))
@@ -201,8 +254,8 @@ def chk_date_order(df, pairs, table_name=""):
             issues.append(_i("BLOCK", "chk_date_order", 
                 f"Нет колонок {left}/{right}", table=table_name))
             continue
-        l = pd.to_datetime(df[left], errors="coerce", format="mixed")
-        r = pd.to_datetime(df[right], errors="coerce", format="mixed")
+        l = _to_ts(df[left])
+        r = _to_ts(df[right])
         mask = {"<=": l <= r, "<": l < r, ">=": l >= r, ">": l > r, "=": l == r}[op]
         bad = df[~(mask | l.isna() | r.isna())]
         if len(bad):
@@ -212,58 +265,83 @@ def chk_date_order(df, pairs, table_name=""):
 
 
 # A12: Проверка версии SCD2 на дату отчёта (as-of)
+def _scd2_asof_mask(df, report_date, from_col, to_col):
+    f, t = _to_ts(df[from_col]), _to_ts(df[to_col])      # 5999-12-31 -> Timestamp.max, а не NaT
+    rd = _to_ts(pd.Series([str(report_date)])).iloc[0]
+    if pd.isna(rd):
+        return None, None
+    # дата отчёта без времени: версия [.., 2024-03-31 23:59:59] действует весь день 2024-03-31
+    in_range = (f <= rd + pd.Timedelta(days=1) - pd.Timedelta(microseconds=1)) & (rd <= t) & (f < t)
+    return in_range.fillna(False).astype(bool), rd
+
+
+def scd2_current(df, report_date, from_col="odseffective_from_dt", to_col="odseffective_to_dt",
+                 deleted_col="odsdeleted_flg"):
+    """Срез SCD2: только версии, действующие на дату отчёта и не удалённые. Для таблиц без SCD2-колонок
+    возвращает df как есть. Нужен для уникальности: у одного ключа может быть несколько версий-историй."""
+    if report_date is None or any(c not in df.columns for c in (from_col, to_col, deleted_col)):
+        return df
+    in_range, _ = _scd2_asof_mask(df, report_date, from_col, to_col)
+    if in_range is None:
+        return df
+    deleted = pd.to_numeric(df[deleted_col], errors="coerce").fillna(0) != 0
+    return df[in_range & ~deleted]
+
+
 def chk_scd2_asof(df, report_date, from_col="odseffective_from_dt", to_col="odseffective_to_dt",
                   deleted_col="odsdeleted_flg", table_name=""):
-    """A12: Проверка версии SCD2 на дату отчёта (as-of) - брать версию действовавшую на дату"""
+    """A12: на дату отчёта должна существовать версия SCD2 (не удалённая).
+    Закрытые исторические версии — норма и ошибкой НЕ считаются (раньше помечалась каждая такая строка)."""
     try:
         if any(c not in df.columns for c in [from_col, to_col, deleted_col]):
             return [_i("BLOCK", "chk_scd2_asof", "Нет колонок SCD2", table=table_name)]
-        
-        f = pd.to_datetime(df[from_col], errors="coerce", format="mixed")
-        t = pd.to_datetime(df[to_col], errors="coerce", format="mixed")
-        try:
-            rd = pd.to_datetime(report_date, format="mixed")
-        except:
+        in_range, rd = _scd2_asof_mask(df, report_date, from_col, to_col)
+        if in_range is None:
             return [_i("WARN", "chk_scd2_asof", f"Некорректная дата отчёта {report_date}", table=table_name)]
-        
-        try:
-            deleted_values = df[deleted_col].fillna(0).astype(int)
-        except:
-            return [_i("WARN", "chk_scd2_asof", f"Некорректные значения в {deleted_col}", table=table_name)]
-        
-        ok = (deleted_values == 0) & (f <= rd) & (rd <= t) & (f < t)
-        bad = df[~ok]
+        deleted = pd.to_numeric(df[deleted_col], errors="coerce").fillna(0) != 0
+
         issues = []
-        for bad_idx in bad.index:
-            issues.append(_i("ROW", "chk_scd2_asof", 
-                f"Нет/некорректна as-of версия на {report_date}", int(bad_idx), table=table_name))
+        for idx in df.index[in_range & deleted]:
+            issues.append(_i("ROW", "chk_scd2_asof",
+                f"Версия на {report_date} помечена удалённой ({deleted_col})", int(idx), table=table_name))
+        if not (in_range & ~deleted).any():
+            last = _to_ts(df[to_col]).max()
+            last = last.strftime("%Y-%m-%d") if pd.notna(last) else "?"       # без времени: UI режет сообщение по ':'
+            issues.append(_i("BLOCK", "chk_scd2_asof",
+                f"Нет ни одной версии на {report_date} (последняя версия закрыта {last}), "
+                f"проверьте, что передана дата отчёта, а не текущая дата", table=table_name))
         return issues
     except Exception as e:
         return [_i("WARN", "chk_scd2_asof", f"Ошибка проверки SCD2: {str(e)}", table=table_name)]
 
 
 # A13: Проверка открытой версии SCD2
-def chk_scd2_open(df, active_col="odsis_active_flg", deleted_col="odsdeleted_flg", 
-                  to_col="odseffective_to_dt", table_name=""):
-    """A13: Проверка что SCD2 версия открыта (активна и не удалена)"""
+def chk_scd2_open(df, active_col="odsis_active_flg", deleted_col="odsdeleted_flg",
+                  to_col="odseffective_to_dt", report_date=None, from_col="odseffective_from_dt", table_name=""):
+    """A13: согласованность флагов SCD2 у версии, действующей на дату отчёта:
+    не удалена, и is_active=1 <=> to_dt=5999-12-31. Закрытая версия с is_active=0 и реальной to_dt — корректна.
+    Без report_date проверяются все строки (старое поведение: только открытые версии)."""
     if any(c not in df.columns for c in [active_col, deleted_col, to_col]):
         return [_i("BLOCK", "chk_scd2_open", "Нет колонок SCD2", table=table_name)]
-    
+    rows = df
+    if report_date is not None and from_col in df.columns:
+        in_range, _ = _scd2_asof_mask(df, report_date, from_col, to_col)
+        if in_range is not None:
+            rows = df[in_range]
     issues = []
-    for idx, row in df.iterrows():
-        active = row[active_col]
-        deleted = row[deleted_col]
-        to_dt = row[to_col]
-        
-        active_ok = (pd.notna(active) and _int_or_none(active) == 1) if not pd.isna(active) else False
-        deleted_ok = (pd.notna(deleted) and _int_or_none(deleted) == 0) if not pd.isna(deleted) else True
-        to_ok = (pd.notna(to_dt) and str(to_dt) == "5999-12-31") if not pd.isna(to_dt) else False
-        
-        if not (active_ok and deleted_ok and to_ok):
-            issues.append(_i("ROW", "chk_scd2_open", 
-                f"Версия не открыта: is_active={active}, deleted={deleted}, to_dt={to_dt}",
+    for idx, row in rows.iterrows():
+        active, deleted, to_dt = row[active_col], row[deleted_col], row[to_col]
+        active_v = None if pd.isna(active) else _int_or_none(active)
+        deleted_ok = True if pd.isna(deleted) else _int_or_none(deleted) == 0
+        is_open_dt = (not pd.isna(to_dt)) and str(to_dt).strip()[:10] == "5999-12-31"
+        if report_date is None:
+            ok = active_v == 1 and deleted_ok and is_open_dt
+        else:
+            ok = deleted_ok and active_v in (0, 1) and (active_v == 1) == is_open_dt
+        if not ok:
+            issues.append(_i("ROW", "chk_scd2_open",
+                f"Версия SCD2 несогласована: is_active={active}, deleted={deleted}, to_dt={to_dt}",
                 int(idx), table=table_name))
-    
     return issues
 
 
@@ -353,43 +431,76 @@ def chk_bid_ask(df, bid, ask, table_name=""):
 
 
 # A19: Проверка ISIN
-def chk_isin(df, col, strip_new=False, table_name=""):
-    """A19: Проверка корректности ISIN (контрольная сумма Luhn)"""
+def chk_isin_format(df, col, table_name=""):
+    """A19 (формат): ISIN — два буквенных символа, девять буквенно-цифровых и цифра. Контрольная сумма не проверяется."""
     if col not in df.columns:
         return [_i("BLOCK", "chk_isin", f"Нет колонки {col}", table=table_name)]
     issues = []
-    for idx, v in df[col].astype("string").items():
-        if pd.isna(v):
-            issues.append(_i("ROW", "chk_isin", f"{col}: NULL", int(idx), table=table_name))
+    for idx, v in df[col].items():
+        if _is_blank(v):
             continue
-        s = str(v).replace("NEW", "").replace("_old", "").strip().upper() if strip_new else str(v).strip().upper()
-        if not _isin_ok(s):
-            issues.append(_i("ROW", "chk_isin", 
+        if not re.fullmatch(r"[A-Z]{2}[A-Z0-9]{9}[0-9]", str(v).strip().upper()):
+            issues.append(_i("ROW", "chk_isin", f"{col}: неверный формат ISIN {v}", int(idx), table=table_name))
+    return issues
+
+
+def chk_isin(df, col, strip_new=False, allow_null=True, table_name=""):
+    """A19: Проверка корректности ISIN (контрольная сумма Luhn).
+    strip_new — снять технический суффикс NEW/_old (cbonds_stocks), только с конца значения.
+    allow_null — NULL не ошибка (обязательность проверяет chk_not_null)."""
+    if col not in df.columns:
+        return [_i("BLOCK", "chk_isin", f"Нет колонки {col}", table=table_name)]
+    issues = []
+    for idx, v in df[col].items():
+        if _is_blank(v):
+            if not allow_null:
+                issues.append(_i("ROW", "chk_isin", f"{col}: NULL", int(idx), table=table_name))
+            continue
+        s_ = str(v).strip().upper()
+        if s_.endswith("_OLD"):
+            continue                        # служебная метка устаревшего ISIN — формат не проверяем
+        if strip_new:
+            s_ = re.sub(r"(NEW|_OLD)$", "", s_)     # раньше replace("NEW","") портил ISIN с 'NEW' внутри
+        if not _isin_ok(s_):
+            issues.append(_i("ROW", "chk_isin",
                 f"{col}: неверный ISIN {v}", int(idx), table=table_name))
     return issues
 
 
 # A20: Проверка кода валюты
-def chk_currency(df, col, allowed=None, table_name=""):
-    """A20: Проверка кода валюты ISO 4217 (3 буквы) и домена"""
-    issues = _as(chk_regex(df, col, r"^[A-Z]{3}$", allow_null=False, table_name=table_name), "chk_currency")
-    if allowed is not None and col in df.columns:
-        issues.extend(_as(chk_domain(df, col, allowed, table_name=table_name), "chk_currency"))
+def chk_currency(df, col, allowed=None, allow_null=True, table_name=""):
+    """A20: Код валюты: ISO 4217 (3 буквы), код ЦБ РФ (буква + 2 цифры: A98, C44…) или значение из CCY_EXTRA_VALUES."""
+    if col not in df.columns:
+        return [_i("BLOCK", "chk_currency", f"Нет колонки {col}", table=table_name)]
+    issues = []
+    for idx, v in df[col].items():
+        if _is_blank(v):
+            if not allow_null:
+                issues.append(_i("ROW", "chk_currency", f"{col}: NULL", int(idx), table=table_name))
+            continue
+        c = str(v).strip()
+        if c in CCY_EXTRA_VALUES:
+            continue
+        if not re.fullmatch(CCY_RE, c):
+            issues.append(_i("ROW", "chk_currency",
+                f"{col}: не соответствует ISO 4217/коду ЦБ: {v}", int(idx), table=table_name))
+    if allowed is not None:
+        issues.extend(_as(chk_domain(df, col, allowed, allow_null=allow_null, table_name=table_name), "chk_currency"))
     return issues
 
 
-# A21: Проверка счёта из 20 цифр
+# A21: Проверка счёта из 19 или 20 цифр
 def chk_account20(df, col, table_name=""):
-    """A21: Проверка что счёт состоит из 20 цифр"""
+    """A21: Проверка что счёт состоит из 19 или 20 цифр"""
     if col not in df.columns:
         return [_i("BLOCK", "chk_account20", f"Нет колонки {col}", table=table_name)]
     issues = []
     for idx, v in df[col].astype("string").items():
         if pd.isna(v):
             continue
-        if not re.fullmatch(r"^\d{20}$", str(v).strip()):
+        if not re.fullmatch(r"^\d{19,20}$", str(v).strip()):
             issues.append(_i("ROW", "chk_account20", 
-                f"{col}: счёт не 20 цифр: {v}", int(idx), table=table_name))
+                f"{col}: счёт не 19 и не 20 цифр: {v}", int(idx), table=table_name))
     return issues
 
 
@@ -530,9 +641,11 @@ def chk_inn(df, col, table_name=""):
     
     issues = []
     for idx, v in df[col].astype("string").items():
-        if pd.isna(v):
+        if _is_blank(v):
             continue
-        digits = re.sub(r"\D", "", str(v))
+        if re.search(r"[A-Za-zА-Яа-я]", str(v)):
+            continue  # иностранный идентификатор нерезидента — иной формат допустим (спецификация, п. 6)
+        digits = re.sub(r"\D", "", re.sub(r"\.0+$", "", str(v).strip()))   # '7707083893.0' из float -> 10 цифр
         if len(digits) not in (10, 12):
             issues.append(_i("ROW", "chk_inn", 
                 f"{col}: ИНН должен быть 10 или 12 цифр, найдено {len(digits)}: {v}",
@@ -555,8 +668,8 @@ def chk_mic(df, col, table_name=""):
 
 # A32: Проверка URL
 def chk_url(df, col, table_name=""):
-    """A32: Проверка что URL начинается с http:// или https://"""
-    return _as(chk_regex(df, col, r"^https?://", allow_null=True, table_name=table_name), "chk_url")
+    """A32: Проверка URL. Схема необязательна: в справочниках Cbonds встречается www.site.it без http(s)://"""
+    return _as(chk_regex(df, col, r"^(https?://)?[^\s/]+\.[^\s/]+(/\S*)?$", allow_null=True, table_name=table_name), "chk_url")
 
 
 # A33: Сравнение двух колонок
@@ -582,7 +695,7 @@ def chk_compare_cols(df, left, op, right, table_name=""):
         return [_i("BLOCK", "chk_compare_cols", f"Неизвестный оператор {op}", table=table_name)]
     
     mask = l.notna() & r.notna()
-    cond = ops[op](l[mask], r[mask])
+    cond = ops[op](l, r)
     
     bad = df[mask & ~cond]
     for bad_idx in bad.index:
@@ -693,6 +806,40 @@ def _is_cbonds_id_table(table_name) -> bool:
     return t in ("grounds", "stocks", "emissions", "tradings_stocks") or "trading_grounds" in t or ("cbonds" in t and ("stocks" in t or "emission" in t or "tradings" in t))
 
 
+# Колонки, чей тип нельзя вывести из имени (get_field_type ловит слова price/maturity в названии)
+COLUMN_TYPE_OVERRIDES = {
+    "indicative_price_type": "TEXT",      # Mid / Close / Avg — не число
+    "years_to_maturity": "DECIMAL",       # число лет до погашения — не дата
+    "coupon_frequency": "TEXT",           # тенор купона: 91D, 182D
+    "national_regnumber": "TEXT",         # госрегномер выпуска (1-01-12345-A), не ISIN
+}
+_TEXT_ENDINGS = ("name", "type")             # vtb_pricername, vtb_quotename, producttype — слитные имена
+_TEXT_MARKERS = ("_name", "_type", "frequency", "tenor")        # coupon_type_name_eng, issuer_name_rus, indicative_price_type
+_NUMERIC_PREFIXES = ("years_", "days_", "months_")
+
+
+CCY_RE = r"[A-Z]{3}|[A-Z]\d{2}"          # ISO 4217 или код ЦБ РФ (A98 золото, C44, E70, P62 ...)
+CCY_RE_ALL = CCY_RE + r"|\d{3}"          # + числовой ISO (643, 840)
+# Нестандартные значения в колонках-валютах (по данным таблицы лимитов 0409634). ПОДТВЕРДИТЬ по спецификации.
+CCY_EXTRA_VALUES = {"GROSS"}
+
+
+def _field_type(col, get_field_type):
+    c = col.lower()
+    if c in COLUMN_TYPE_OVERRIDES:
+        return COLUMN_TYPE_OVERRIDES[c]
+    ft = get_field_type(col)
+    if c.startswith("partition_"):
+        return "TEXT"                      # partition_val = YYYYMM — метка партиции, не дата
+    if c.endswith("_ccy"):
+        return "CURRENCY"                  # amount_claim_cur_ovp_ccy — код валюты, а не сумма
+    if ft in ("DECIMAL", "INTEGER", "DATE") and (any(m in c for m in _TEXT_MARKERS) or c.endswith(_TEXT_ENDINGS)):
+        return "TEXT"                      # *_type, *_name — справочные текстовые поля
+    if ft == "DATE" and c.startswith(_NUMERIC_PREFIXES):
+        return "DECIMAL"                   # years_to_maturity, days_to_... — длительности
+    return ft
+
+
 def chk_all_columns_by_type(df, table_name=""):
     """Универсальная валидация - проверить ВСЕ колонки по типам"""
     from ..ui.field_types_mapping import get_field_type
@@ -714,11 +861,11 @@ def chk_all_columns_by_type(df, table_name=""):
                     issues.append(_i("WARN", "chk_currency",
                         f"{col}: id валюты {key} нет в справочнике Cbonds", int(idx), table=table_name))
             continue
-        field_type = get_field_type(col)
+        field_type = _field_type(col, get_field_type)
         
         if field_type == "INTEGER":
             for idx, v in df[col].items():
-                if pd.isna(v):
+                if _is_blank(v):
                     continue
                 # Целое: "42", "42.0", "3.63e+17" (если дробная часть нулевая)
                 try:
@@ -731,38 +878,36 @@ def chk_all_columns_by_type(df, table_name=""):
         
         elif field_type == "DECIMAL":
             for idx, v in df[col].items():
-                if pd.isna(v):
+                if _is_blank(v):
                     continue
                 # Плавающая ставка: название индекса (CBR_KeyRate - RUR) и тенор (1W, 3M) — не число
                 if "floatrate" in col.lower() and re.fullmatch(r"[A-Za-z][A-Za-z0-9 _\-]*|\d+[DWMY]", str(v).strip()):
                     continue
                 try:
-                    Decimal(str(v).strip().replace(",", "."))
+                    if not Decimal(str(v).strip().replace(",", ".")).is_finite():
+                        raise InvalidOperation
                 except (InvalidOperation, ValueError, TypeError):
                     issues.append(_i("ROW", "chk_decimal", 
                         f"{col}: не число: {v}", int(idx), table=table_name))
         
         elif field_type == "DATE":
-            for idx, v in df[col].items():
-                if pd.isna(v):
-                    continue
-                v_str = str(v).strip()
-                # Unix-время в секундах (например curr_coupon_date в cbonds_emissions) — корректная дата
-                if re.fullmatch(r"\d{10}", v_str) and 946684800 <= int(v_str) <= 4102444800:
-                    continue
-                if v_str not in {"1900-01-01", "1970-01-01", "5999-12-31"}:
-                    try:
-                        pd.to_datetime(v_str, format="mixed")
-                    except:
-                        issues.append(_i("ROW", "chk_date", 
-                            f"{col}: некорректная дата: {v}", int(idx), table=table_name))
+            s = df[col].astype("string")
+            st = s.str.strip()
+            skip = (s.isna() | st.str.lower().isin(_BLANK) | st.isin(_DATE_STUBS)
+                    | s.map(_is_unix_ts).astype(bool)).fillna(False).astype(bool)
+            bad = df[~skip & _to_ts(s).isna()]
+            for idx in bad.index:
+                issues.append(_i("ROW", "chk_date", 
+                    f"{col}: некорректная дата: {df.loc[idx, col]}", int(idx), table=table_name))
         
         elif field_type == "ISIN":
             for idx, v in df[col].items():
-                if pd.isna(v):
+                if _is_blank(v):
                     continue
                 # По спецификации (ОРПРР cbonds_stocks п.4): перед проверкой снять суффикс NEW
                 isin = str(v).strip().upper()
+                if isin.endswith("_OLD"):
+                    continue                # служебная метка устаревшего ISIN — формат не проверяем
                 if isin.endswith("NEW"):
                     isin = isin[:-3]
                 if not re.fullmatch(r"[A-Z]{2}[A-Z0-9]{9}[0-9]", isin):
@@ -771,23 +916,23 @@ def chk_all_columns_by_type(df, table_name=""):
         
         elif field_type == "CURRENCY":
             for idx, v in df[col].items():
-                if pd.isna(v):
+                if _is_blank(v):
                     continue
                 curr = str(v).strip().upper()
-                if curr in ("", "NONE", "NAN", "NULL"):
-                    continue
                 # ISO 4217: буквенный код (RUB, USD) или числовой (643, 810, 156)
-                if not re.fullmatch(r"[A-Z]{3}|\d{3}", curr):
+                if curr in CCY_EXTRA_VALUES:
+                    continue
+                if not re.fullmatch(CCY_RE_ALL, curr):
                     issues.append(_i("ROW", "chk_currency", 
                         f"{col}: неверный код валюты: {v}", int(idx), table=table_name))
         
         elif field_type == "ACCOUNT20":
             for idx, v in df[col].items():
-                if pd.isna(v):
+                if _is_blank(v):
                     continue
                 acc = str(v).strip()
-                if not re.fullmatch(r"\d{20}", acc):
+                if not re.fullmatch(r"\d{19,20}", acc):
                     issues.append(_i("ROW", "chk_account20", 
-                        f"{col}: счёт должен быть 20 цифр: {v}", int(idx), table=table_name))
+                        f"{col}: счёт должен быть 19 или 20 цифр: {v}", int(idx), table=table_name))
     
     return issues

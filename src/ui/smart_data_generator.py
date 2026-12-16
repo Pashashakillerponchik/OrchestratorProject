@@ -16,7 +16,7 @@ class RealisticDataGenerator:
     """Генератор реалистичных данных по типам"""
     
     def __init__(self, seed: int = None):
-        if seed:
+        if seed is not None:
             random.seed(seed)
     
     # Справочники доменов
@@ -216,17 +216,28 @@ POSITIVE_INT_COLS = {'trading_sessions_kinds_id', 'trading_grounds_kinds_id', 'c
 REPORT_DATE_CAP = '2024-10-01'
 
 
-def _column_rule(col: str):
-    """Вернуть значение по правилу колонки или None (тогда работает общая логика)."""
-    c = col.lower()
-    if c in EMPTY_COLS:
-        return None  # пусто — спецификация требует отсутствия значения
-    if c in POSITIVE_INT_COLS:
-        return str(random.randint(1, 20))
-    if c in ('partition_val', 'partition_month'):
-        return '2024-10'
-    return None
+_EXTRA_CCY = ['AED', 'AMD', 'AUD', 'AZN', 'BRL', 'BYN', 'CAD', 'CZK', 'DKK', 'HUF', 'INR', 'KGS',
+              'NOK', 'PLN', 'SEK', 'SGD', 'THB', 'TJS', 'UZS', 'ZAR']
 
+
+def _table_rules(table_name: str):
+    """(полное имя, CONFIG таблицы, пары дат "левая <= правая") — из самого валидатора."""
+    from ..validators.table_runner import CONFIG, _full_name
+    from ..validators.spec_checks import DATE_ORDER, _cfg
+    full = _full_name(str(table_name))
+    cfg = CONFIG.get(full, {})
+    pairs = [(l, r) for l, _, r in list(cfg.get('date_order', [])) + list(_cfg(DATE_ORDER, full))]
+    return full, cfg, list(dict.fromkeys(pairs))
+
+
+def _configured_cols(cfg: dict) -> set:
+    """Колонки, для которых валидатор настроил проверку значения (их нельзя оставлять пустыми)."""
+    cols = set()
+    for key in ('not_null', 'decimal_cols', 'date_cols', 'batch_ref'):
+        cols.update(cfg.get(key, []))
+    for key in cfg.get('unique', []):
+        cols.update(key)
+    return cols - set(cfg.get('empty', []))
 
 
 def _violation_map(table_name: str) -> dict:
@@ -238,7 +249,6 @@ def _violation_map(table_name: str) -> dict:
         for c in cols:
             v.setdefault(c, val)
     put(cfg.get('empty', []), None)
-    put(cfg.get('not_null', []), None)
     for key in cfg.get('unique', []):
         put(key, 'DUP')                                      # одинаковое значение во всех строках -> дубли
     for left, op, right in cfg.get('date_order', []):
@@ -249,6 +259,8 @@ def _violation_map(table_name: str) -> dict:
         b, a = cfg['bid_ask']
         put([b], '2'); put([a], '1')                           # bid > ask
     for c in cfg.get('isin', []):
+        put([c], 'BADISIN')
+    for c in cfg.get('isin_format', []):
         put([c], 'BADISIN')
     for c in cfg.get('currency', []):
         put([c], 'ZZ1')
@@ -270,6 +282,7 @@ def _violation_map(table_name: str) -> dict:
         put([c], 'bad')
     for c in cfg.get('single_value', []):
         put([c], 'ALT')                                        # разные значения в строках -> не одно значение
+    put(cfg.get('not_null', []), None)   # NULL — только там, где нет более конкретного нарушения
     for c in cfg.get('decimal_cols', []) + cfg.get('date_cols', []):
         put([c], '###INVALID###VALUE###')
     return v
@@ -280,16 +293,19 @@ class SharedPool:
 
     def __init__(self, report_date: str = '2024-10-01'):
         self.report_date = report_date
+        self.rd = datetime.strptime(report_date[:10], '%Y-%m-%d')
+        self.counts = {}      # полное имя таблицы -> сколько строк сгенерировано (для ссылок)
         self.batch_ref = ''.join(random.choice('0123456789ABCDEF') for _ in range(32))
         # уникальные номера сделок (один на строку, без дублей в пределах пула)
-        self.deals = [f'DEAL{n}' for n in random.sample(range(100000, 999999), 5000)]
+        self.deals = [f'DEAL{n}' for n in random.sample(range(100000, 999999), 100000)]
         self.isins = [_isin_valid(random.choice(['RU', 'US', 'GB', 'IE', 'DE'])) for _ in range(40)]
         # атрибуты операции по ISIN: одинаковы во всех таблицах (позиция ↔ справочник)
         self.isin_attr = {}
-        for isin in self.isins:
+        for i, isin in enumerate(self.isins):
             self.isin_attr[isin] = {
-                'ccy': random.choice(_SHARED_ISO_CCY),
-                'maturity': (datetime(2024, 10, 1) + timedelta(days=random.randint(30, 3650))).strftime('%Y-%m-%d'),
+                # по номеру, чтобы таблица лимитов из того же числа строк покрывала все валюты позиций
+                'ccy': _SHARED_ISO_CCY[i % len(_SHARED_ISO_CCY)],
+                'maturity': (self.rd + timedelta(days=random.randint(30, 3650))).strftime('%Y-%m-%d'),
                 'inn': str(random.randint(1000000000, 9999999999)),   # ИНН эмитента, 10 цифр
             }
 
@@ -341,7 +357,9 @@ class SharedPool:
 class SmartDataGenerator:
     """Генератор данных с использованием маппинга типов"""
     
-    def __init__(self, spec_parser=None):
+    def __init__(self, spec_parser=None, seed: int = None):
+        if seed is not None:
+            random.seed(seed)
         self.spec_parser = spec_parser
         self.data_gen = RealisticDataGenerator()
         self.pool = SharedPool()
@@ -350,55 +368,144 @@ class SmartDataGenerator:
         """Новый общий пул на весь запрос генерации (вызывать один раз перед всеми таблицами)."""
         self.pool = SharedPool(report_date=report_date)
     
+    def _key_value(self, table: str, col: str, row_idx: int):
+        """Ключи и ссылки: одна строка с номером i = одна и та же операция во всех таблицах."""
+        counts = self.pool.counts
+        if col == 'id':
+            return str(1 + row_idx if 'trading_grounds' in table else 100000 + row_idx)
+        if col == 'trading_ground_id':               # ссылка на grounds.id
+            return str(1 + row_idx % counts.get('cbonds_trading_grounds_20261022', 1))
+        if col == 'emission_id':
+            return str(200000 + row_idx)
+        if col in ('emitent_id', 'emission_emitent_id'):
+            return str(300000 + row_idx)
+        if col == 'emission_emitent_country_id':
+            return str(1 + row_idx % 50)
+        if col in ('position_id', 'trade_id', 'calypso_id'):
+            return str(500000 + row_idx)
+        if col in ('rec_num', 'rep_part_num'):
+            return str(1 + row_idx)
+        if col == 'quote_name':                      # ссылка на market_data.name
+            n = counts.get('calypso_marketdataexportreport_')
+            return f'QUOTE_{(row_idx % n if n else row_idx):06d}'
+        if col == 'book':
+            return f'BOOK_{row_idx % 5}'
+        if col == 'book_legal_entity':
+            return f'LE_{row_idx % 3}'
+        if col == 'cur_name':                        # уникальна в лимитах, первые 10 = валюты позиций
+            codes = _SHARED_ISO_CCY + _EXTRA_CCY
+            if row_idx < len(codes):
+                return codes[row_idx]
+            k = row_idx - len(codes)
+            return f'{chr(ord("B") + k // 100 % 25)}{k % 100:02d}'
+        return None
+
+    def _checked_value(self, cfg: dict, col: str, row_idx: int):
+        """Значение, проходящее настроенную для колонки проверку (независимо от get_field_type)."""
+        rd = self.pool.rd
+        low, high = self.pool.quote_pair(row_idx)
+        pairs = [cfg.get('bid_ask'), ('buying_quote', 'selling_quote')]
+        pairs += [(l, r) for l, _, r in cfg.get('compare', [])]
+        for pair in filter(None, pairs):             # левая <= правой
+            if col == pair[0]:
+                return f'{low:.2f}'
+            if col == pair[1]:
+                return f'{high:.2f}'
+        if col == 'mid':
+            return f'{(low + high) / 2:.3f}'
+        if col in cfg.get('account20', []):
+            return self.data_gen.generate_account20()
+        if col in cfg.get('lei', []):
+            alnum = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ'
+            return ''.join(random.choice(alnum) for _ in range(18)) + f'{random.randint(0, 99):02d}'
+        if col in cfg.get('mic', []):
+            return random.choice(['MISX', 'XNYS', 'XLON', 'XETR'])
+        if col in cfg.get('url', []):
+            return f'https://exchange{row_idx}.example.com'
+        if col in cfg.get('decimal_cols', []):
+            return self.data_gen.generate_numeric(row_idx, min_val=1)
+        shared = self.pool.value_for(col, row_idx)   # ISIN, валюта, дата отчёта, ИНН, сделка
+        if shared is not None:
+            return shared
+        if col in cfg.get('inn', []):
+            return self.data_gen.generate_inn()
+        if col in cfg.get('isin', []):
+            return self.pool.isins[row_idx % len(self.pool.isins)]
+        if col in cfg.get('currency', []):
+            return _SHARED_ISO_CCY[row_idx % len(_SHARED_ISO_CCY)]
+        if col in cfg.get('date_cols', []):
+            return (rd - timedelta(days=random.randint(0, 365))).strftime('%Y-%m-%d')
+        return None
+
     def generate_row(self, table_name: str, columns: List[str], row_idx: int) -> Dict[str, Any]:
         """Генерировать одну строку данных"""
+        from ..validators.checks import _field_type, _is_cbonds_id_table
+        from ..validators.currency_map import ALL_CURRENCY_MAP
+        table, cfg, date_pairs = _table_rules(table_name)
+        required = _configured_cols(cfg)
+        rd = self.pool.rd
         row_dict = {}
-        cbonds_id_table = any(k in str(table_name).lower() for k in ('stocks', 'grounds', 'emission', 'tradings_stocks'))
-        
+
         for col in columns:
-            # Cbonds: currency / currency_id — внутренний id из справочника, а не ISO-код
-            if cbonds_id_table and col in ('currency', 'currency_id', 'payment_currency_id') and 'currency_name' not in col:
-                from ..validators.currency_map import ALL_CURRENCY_MAP
-                row_dict[col] = random.choice(list(ALL_CURRENCY_MAP.keys()))
-                continue
-            # Определить тип по имени колонки
-            field_type = get_field_type(col)
-            
-            rule_val = _column_rule(col)
-            if col.lower() in EMPTY_COLS:
+            c = col.lower()
+            # пусто по спецификации — но только если валидатор не требует значения в этой таблице
+            if c in EMPTY_COLS and col not in required:
                 row_dict[col] = None
                 continue
-            if rule_val is not None:
-                row_dict[col] = rule_val
+            if c == 'batch_ref':
+                row_dict[col] = self.pool.batch_ref
                 continue
-            # maturitydate не раньше valuedate (спецификация, A11)
-            if col == 'maturitydate' and 'valuedate' in columns:
-                row_dict[col] = (datetime(2024, 10, 1) + timedelta(days=random.randint(1, 3650))).strftime('%Y-%m-%d')
+            # Cbonds: currency / currency_id — внутренний id из справочника, а не ISO-код
+            if c in ('currency', 'currency_id', 'payment_currency_id') and _is_cbonds_id_table(table):
+                row_dict[col] = random.choice(list(ALL_CURRENCY_MAP.keys()))
                 continue
-            # cbonds: created_at <= updating_date <= operdate (спецификация, ОРПРР cbonds_stocks п.11)
-            if col == 'operdate':
-                row_dict[col] = '2024-10-01'
+            if c in POSITIVE_INT_COLS:
+                row_dict[col] = str(random.randint(1, 20))
                 continue
-            if col == 'updating_date':
-                row_dict[col] = (datetime(2024, 10, 1) - timedelta(days=random.randint(0, 365))).strftime('%Y-%m-%d')
+            if c in ('partition_val', 'partition_month'):
+                row_dict[col] = rd.strftime('%Y-%m')
                 continue
-            if col == 'created_at':
-                row_dict[col] = (datetime(2024, 10, 1) - timedelta(days=random.randint(366, 1095))).strftime('%Y-%m-%d')
+            if c == 'maturitydate':
+                row_dict[col] = (rd + timedelta(days=random.randint(1, 3650))).strftime('%Y-%m-%d')
                 continue
-            if col == 'valuedate' and 'maturitydate' in columns:
-                row_dict[col] = (datetime(2024, 10, 1) - timedelta(days=random.randint(0, 365))).strftime('%Y-%m-%d')
+            if c == 'operdate':
+                row_dict[col] = rd.strftime('%Y-%m-%d')
+                continue
+            if c == 'updating_date':
+                row_dict[col] = (rd - timedelta(days=random.randint(0, 365))).strftime('%Y-%m-%d')
+                continue
+            if c == 'created_at':
+                row_dict[col] = (rd - timedelta(days=random.randint(366, 1095))).strftime('%Y-%m-%d')
                 continue
 
-            # Общие значения (сделка, ISIN, валюта, дата отчёта, batch_ref) — из пула запуска
-            shared = self.pool.value_for(col, row_idx)
-            if shared is not None:
-                row_dict[col] = shared
-                continue
-            # Генерировать значение по типу
-            row_dict[col] = self.data_gen.generate_value_by_type(field_type, col, row_idx)
-        
+            value = self._key_value(table, c, row_idx)
+            if value is None:
+                value = self._checked_value(cfg, col, row_idx)
+            if value is None:
+                # тип определяем так же, как валидатор
+                field_type = _field_type(col, get_field_type)
+                if field_type == 'DATE':
+                    value = (rd - timedelta(days=random.randint(0, 365))).strftime('%Y-%m-%d')
+                else:
+                    value = self.data_gen.generate_value_by_type(field_type, col, row_idx)
+            row_dict[col] = value
+
+        # порядок дат: двигаем только левую (раннюю); два прохода — для цепочек a <= b <= c
+        for _ in range(2):
+            for left, right in reversed(date_pairs):
+                if row_dict.get(left) and row_dict.get(right) and row_dict[left][:10] > row_dict[right][:10]:
+                    end = datetime.strptime(row_dict[right][:10], '%Y-%m-%d')
+                    row_dict[left] = (end - timedelta(days=random.randint(1, 365))).strftime('%Y-%m-%d')
+
+        # SCD2: текущая открытая версия на дату отчёта (as-of), согласованные флаги и даты
+        if {'odseffective_from_dt', 'odseffective_to_dt', 'odsdeleted_flg'} <= set(columns):
+            row_dict['odseffective_from_dt'] = (rd - timedelta(days=random.randint(1, 365))).strftime('%Y-%m-%d')
+            row_dict['odseffective_to_dt'] = '5999-12-31'
+            row_dict['odsdeleted_flg'] = '0'
+            if 'odsis_active_flg' in columns:
+                row_dict['odsis_active_flg'] = '1'
         return row_dict
-    
+
     @staticmethod
     def _corrupt_value(col: str, violations: dict = None, row_idx: int = 0):
         """Испорченное значение: нарушение настроенной проверки колонки, иначе маркер (типизированные) / NULL."""
@@ -413,9 +520,13 @@ class SmartDataGenerator:
         rows = []
         error_rows = error_rows or []
         
-        violations = _violation_map(table_name) if all_columns else {}
+        full, cfg, _ = _table_rules(table_name)
+        self.pool.counts[full] = num_rows
+        violations = _violation_map(full) if all_columns else {}
         # Определить валидируемые колонки (DATE, DECIMAL, INTEGER)
-        validatable_cols = [col for col in columns if get_field_type(col) in ['DATE', 'DECIMAL', 'INTEGER', 'ISIN']]
+        typed = set(cfg.get('decimal_cols', [])) | set(cfg.get('date_cols', [])) | set(cfg.get('isin', []))
+        validatable_cols = [col for col in columns
+                            if col in typed or get_field_type(col) in ['DATE', 'DECIMAL', 'INTEGER', 'ISIN']]
         
         for row_idx in range(num_rows):
             row_dict = self.generate_row(table_name, columns, row_idx)

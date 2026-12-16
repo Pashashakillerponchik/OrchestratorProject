@@ -4,6 +4,7 @@
 Ссылки A* — номера проверок в checks.py.
 """
 import pandas as pd
+from . import checks as C
 from ..models.issue import Issue
 
 
@@ -30,10 +31,23 @@ UNIQUE_KEYS = {
 }
 
 
-def chk_unique_keys(df, table_name):
+def _cfg(mapping, table_name):
+    """Конфиг таблицы: точное имя, иначе по префиксу (в спецификации имя усечено:
+    calypso_vtb_securities_position ≠ calypso_vtb_securities_positions_2026...)."""
+    name = str(table_name)
+    if name in mapping:
+        return mapping[name]
+    for key, val in mapping.items():
+        if name.startswith(key):
+            return val
+    return []
+
+
+def chk_unique_keys(df, table_name, report_date=None):
     """A6: уникальность по ключам из спецификации (повторы — ROW на каждую группу)."""
     issues = []
-    for keys in UNIQUE_KEYS.get(str(table_name), []):
+    df = C.scd2_current(df, report_date)      # дубли между версиями SCD2 — не дубли
+    for keys in _cfg(UNIQUE_KEYS, table_name):
         if any(k not in df.columns for k in keys):
             continue
         dup = df[df.duplicated(subset=keys, keep=False)]
@@ -63,11 +77,11 @@ _OPS = {
 def chk_date_order_spec(df, table_name):
     """A11: логический порядок дат из спецификации."""
     issues = []
-    for left, op, right in DATE_ORDER.get(str(table_name), []):
+    for left, op, right in _cfg(DATE_ORDER, table_name):
         if left not in df.columns or right not in df.columns:
             continue
-        l = pd.to_datetime(df[left], errors='coerce')
-        r = pd.to_datetime(df[right], errors='coerce')
+        l = C._to_ts(df[left])      # прежний pd.to_datetime без format='mixed' молча давал NaT на смешанных форматах
+        r = C._to_ts(df[right])
         valid = l.notna() & r.notna()
         bad = df[valid & ~_OPS[op](l, r)]
         if len(bad):
@@ -123,13 +137,13 @@ CONDITIONAL_REQUIRED = {
 def chk_conditional_required(df, table_name):
     """A23: поля, обязательные при выполнении условия."""
     issues = []
-    for cond_col, cond, required in CONDITIONAL_REQUIRED.get(str(table_name), []):
+    for cond_col, cond, required in _cfg(CONDITIONAL_REQUIRED, table_name):
         if cond_col not in df.columns:
             continue
         if cond == 'notna':
             mask = df[cond_col].notna()
         else:
-            mask = df[cond_col].astype('string') == cond
+            mask = df[cond_col].astype('string').str.strip().str.replace(r'\.0+$', '', regex=True) == cond   # '1.0' == '1'
         for col in required:
             if col not in df.columns:
                 continue
@@ -141,10 +155,10 @@ def chk_conditional_required(df, table_name):
     return issues
 
 
-def run_spec_checks(df, table_name):
+def run_spec_checks(df, table_name, report_date=None):
     """Все проверки спецификации для одной таблицы."""
     issues = []
-    issues += chk_unique_keys(df, table_name)
+    issues += chk_unique_keys(df, table_name, report_date)
     issues += chk_date_order_spec(df, table_name)
     issues += chk_bid_ask_spec(df, table_name)
     issues += chk_stub_none(df, table_name)

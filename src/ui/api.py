@@ -14,7 +14,7 @@ from pathlib import Path
 # Добавить родительскую директорию в path для импортов
 sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
-from config import KRS_DB, ORPRR_DB
+from config import KRS_DB, ORPRR_DB, EXCEL_KRS, EXCEL_ORPRR
 from .spec_parser import SpecificationParser
 from .smart_data_generator import SmartDataGenerator
 
@@ -101,158 +101,15 @@ class OrchestratorAPI:
         self.swagger = Swagger(self.app, template=swagger_template)
         self.setup_routes()
         
-        # Дополнительный маршрут для некорректных записей
-        @self.app.route('/api/data/incorrect-records', methods=['GET'])
-        def get_incorrect_records_alt():
-            """Получить ошибки - альтернативный маршрут"""
-            logger.debug("GET /api/data/incorrect-records (alt)")
-            try:
-                process_id = request.args.get('process_id')
-                service_filter = request.args.get('service', 'ALL')
-                limit = request.args.get('limit', 100, type=int)
-                
-                if not process_id:
-                    history = self.orchestrator.get_execution_history()
-                    if history:
-                        process_id = list(history.keys())[-1]
-                    else:
-                        return jsonify({'error': 'Нет процессов'}), 404
-                
-                process = self.orchestrator.get_process_status(process_id)
-                if 'error' in process:
-                    return jsonify({'error': 'Процесс не найден'}), 404
-                
-                incorrect_data = []
-                
-                if service_filter in ['KRS', 'ALL']:
-                    krs_issues = process.get('krs_validation', {}).get('issues', [])
-                    for issue in krs_issues:
-                        incorrect_data.append({
-                            'service': 'KRS',
-                            'type': issue.get('type', 'UNKNOWN'),
-                            'severity': issue.get('severity', 'WARNING'),
-                            'table': issue.get('table', 'UNKNOWN'),
-                            'column': issue.get('column', 'UNKNOWN'),
-                            'row_id': issue.get('row'),
-                            'message': issue.get('message', ''),
-                            'value': issue.get('value')
-                        })
-                
-                if service_filter in ['ORPRR', 'ALL']:
-                    orprr_issues = process.get('orprr_validation', {}).get('issues', [])
-                    for issue in orprr_issues:
-                        incorrect_data.append({
-                            'service': 'ORPRR',
-                            'type': issue.get('type', 'UNKNOWN'),
-                            'severity': issue.get('severity', 'WARNING'),
-                            'table': issue.get('table', 'UNKNOWN'),
-                            'column': issue.get('column', 'UNKNOWN'),
-                            'row_id': issue.get('row'),
-                            'message': issue.get('message', ''),
-                            'value': issue.get('value')
-                        })
-                
-                # Лимит на каждый сервис отдельно, иначе KRS заполняет весь лимит и ORPRR теряется
-                krs_part = [i for i in incorrect_data if i['service'] == 'KRS'][:limit]
-                orprr_part = [i for i in incorrect_data if i['service'] == 'ORPRR'][:limit]
-                incorrect_data = krs_part + orprr_part
-                
-                return jsonify({
-                    'process_id': process_id,
-                    'total_issues': len(incorrect_data),
-                    'krs_count': len([i for i in incorrect_data if i['service'] == 'KRS']),
-                    'orprr_count': len([i for i in incorrect_data if i['service'] == 'ORPRR']),
-                    'issues': incorrect_data
-                })
-            except Exception as e:
-                logger.error(f"Incorrect records error: {e}", exc_info=True)
-                return jsonify({'error': str(e)}), 500
-        
-        logger.info(" OrchestratorAPI initialized with all routes")
-    
     def _load_excel_to_db(self, excel_file, db_file):
-        """Загрузить Excel файл в БД"""
-        try:
-            # Маппинг обрезанных названий листов на правильные имена таблиц
-            sheet_name_mapping = {
-                # ОРПРР таблицы
-                'calypso_vtb_securities_position': 'calypso_vtb_securities_positions_202610271244',
-                'calypso_mrm_qrm_pao_check_livet': 'calypso_mrm_qrm_pao_check_livetrades_202610271058',
-                'calypso_pao_mortage_amortizatio': 'calypso_pao_mortage_amortization',
-                # КРС и другие имеют полные имена в Excel
-            }
-            
-            # Таблицы которые нужно удалить (обрезанные дубликаты)
-            truncated_tables = set(sheet_name_mapping.keys())
-            
-            wb = openpyxl.load_workbook(excel_file, data_only=True)
-            conn = sqlite3.connect(db_file)
-            cursor = conn.cursor()
-            
-            # Сначала удалить все обрезанные таблицы
-            for table_name in truncated_tables:
-                cursor.execute(f"DROP TABLE IF EXISTS [{table_name}]")
-                logger.debug(f"    Dropped truncated table: {table_name}")
-            
-            tables_loaded = 0
-            seen_tables = set()  # Отслеживать уже загруженные таблицы
-            
-            for sheet_name in wb.sheetnames:
-                ws = wb[sheet_name]
-                
-                # Получить правильное имя таблицы (если обрезано)
-                table_name = sheet_name_mapping.get(sheet_name, sheet_name)
-                
-                # Пропустить дубликаты
-                if table_name in seen_tables:
-                    logger.debug(f"    Skipping duplicate {sheet_name} -> {table_name}")
-                    continue
-                seen_tables.add(table_name)
-                
-                # Получить заголовки
-                headers = []
-                for cell in ws[1]:
-                    if cell.value:
-                        headers.append(str(cell.value).strip())
-                
-                if not headers:
-                    continue
-                
-                # Собрать данные
-                rows_data = []
-                for row in ws.iter_rows(min_row=2, values_only=True):
-                    if any(cell is not None for cell in row):
-                        rows_data.append(row)
-                
-                if not rows_data:
-                    continue
-                
-                # Пересоздать таблицу
-                cursor.execute(f"DROP TABLE IF EXISTS [{table_name}]")
-                col_defs = ', '.join([f'[{h}] TEXT' for h in headers])
-                cursor.execute(f"CREATE TABLE [{table_name}] ({col_defs})")
-                
-                # Вставить данные
-                placeholders = ', '.join(['?' for _ in headers])
-                insert_sql = f"INSERT INTO [{table_name}] ({', '.join([f'[{h}]' for h in headers])}) VALUES ({placeholders})"
-                
-                for row in rows_data:
-                    padded_row = list(row) + [None] * (len(headers) - len(row))
-                    padded_row = [str(v) if v is not None else None for v in padded_row[:len(headers)]]
-                    cursor.execute(insert_sql, padded_row)
-                
-                logger.debug(f"    {table_name}: {len(rows_data)} rows")
-                tables_loaded += 1
-            
-            conn.commit()
-            conn.close()
-            
-            return tables_loaded
-            
-        except Exception as e:
-            logger.error(f"  Error loading {excel_file}: {e}")
-            raise
-    
+        """Excel -> БД: та же загрузка, что и при старте (run_web._load_excel_file)."""
+        from config import KRS_TABLES, ORPRR_TABLES
+        from run_web import _load_excel_file
+        is_krs = str(db_file) == str(KRS_DB)
+        allowed = KRS_TABLES if is_krs else ORPRR_TABLES
+        _load_excel_file(str(excel_file), str(db_file), 'КРС' if is_krs else 'ОРПРР', allowed)
+        return len(allowed)
+
     def setup_routes(self):
         """Маршруты API"""
         
@@ -351,8 +208,8 @@ class OrchestratorAPI:
             logger.info("POST /api/data/reset - Resetting data to original")
             try:
                 # Excel file paths
-                excel_krs = Path('data/КРС.xlsx')
-                excel_orprr = Path('data/ОРПРР.xlsx')
+                excel_krs = Path(EXCEL_KRS)
+                excel_orprr = Path(EXCEL_ORPRR)
                 
                 results = {}
                 
@@ -708,6 +565,16 @@ class OrchestratorAPI:
                 logger.error(f" Get incorrect data error: {e}", exc_info=True)
                 return jsonify({'error': str(e)}), 500
         
+        @self.app.route('/api/processes/<process_id>/steps', methods=['GET'])
+        def get_process_steps(process_id):
+            """Шаги процесса (по сквозному process_id)"""
+            return jsonify({'process_id': process_id, 'steps': self.orchestrator.get_steps(process_id)})
+
+        @self.app.route('/api/processes/<process_id>/lineage', methods=['GET'])
+        def get_process_lineage(process_id):
+            """Data Lineage процесса (по сквозному process_id)"""
+            return jsonify({'process_id': process_id, 'edges': self.orchestrator.get_lineage(process_id)})
+
         @self.app.route('/api/consistency', methods=['GET'])
         def get_consistency():
             """Сверка одной операции между таблицами внутри сервиса (последний или указанный процесс)"""
@@ -769,17 +636,29 @@ class OrchestratorAPI:
                 
                 logger.debug(f"  Dashboard summary: total={total}, success={success}")
                 
-                return jsonify({
+                summary = {
                     'total_processes': total,
                     'successful': success,
                     'failed': total - success,
                     'success_rate': (success / total * 100) if total > 0 else 0
-                })
+                }
+                summary.update(self.orchestrator.get_dashboard())
+                return jsonify(summary)
             except Exception as e:
                 logger.error(f" Dashboard summary error: {e}", exc_info=True)
                 return jsonify({'error': str(e)}), 500
 
+    def restore_from_excel(self):
+        """Восстановить БД из исходных Excel: сайт показывает выгрузку, а не результат прошлой генерации."""
+        for excel, db, name in ((EXCEL_KRS, KRS_DB, "КРС"), (EXCEL_ORPRR, ORPRR_DB, "ОРПРР")):
+            if Path(excel).exists():
+                n = self._load_excel_to_db(str(excel), str(db))
+                logger.info(f" БД {name} восстановлена из Excel: {n} таблиц")
+            else:
+                logger.warning(f" Excel {name} не найден: {excel}")
+
     def run(self, host='0.0.0.0', port=5000, debug=False):
+        self.restore_from_excel()
         logger.info(f" Starting Flask server on {host}:{port}, debug={debug}")
         self.app.run(host=host, port=port, debug=debug)
 

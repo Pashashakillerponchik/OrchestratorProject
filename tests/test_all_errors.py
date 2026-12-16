@@ -28,10 +28,19 @@ def generate(rows=20):
 
 
 def test_every_cell_is_corrupted():
+    from src.ui.smart_data_generator import _violation_map
+    vmap = _violation_map(TABLE)
     df = generate()
     assert len(df) == 20
     for col in COLUMNS:
-        ok = all((v == MARK) or (v is None) for v in df[col])
+        viol = vmap.get(col)
+        def bad(v):
+            if v is None or v == MARK:
+                return True
+            if viol == "ALT":
+                return v in ("V1", "V2")
+            return viol is not None and v == viol
+        ok = all(bad(v) for v in df[col])
         assert ok, f"колонка {col} содержит нормальные значения"
 
 

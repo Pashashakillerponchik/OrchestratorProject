@@ -14,6 +14,8 @@ from ..validators.orprr_validator import ORPRRValidator
 from ..models.validation_result import ValidationResult
 from ..models.issue import Issue
 from ..db.db_loader import KRSDataLoader, ORPRRDataLoader, ServiceRunLogger
+from .process_store import ProcessStore
+from config import PROCESS_DB, KRS_SERVICE_URL, ORPRR_SERVICE_URL
 
 try:
     from ...logger_config import orchestrator_logger as logger
@@ -41,6 +43,9 @@ class Orchestrator:
         # Загрузчики данных
         self.krs_loader = KRSDataLoader(krs_db) if krs_db else None
         self.orprr_loader = ORPRRDataLoader(orprr_db) if orprr_db else None
+
+        # Хранилище процессов и шагов (переживает перезапуск сервера)
+        self.store = ProcessStore(PROCESS_DB)
         
         self.execution_log = []
         self.process_registry = {}  # {process_id: process_info}
@@ -58,6 +63,7 @@ class Orchestrator:
             'steps': []
         }
         self.process_registry[process_id] = process_info
+        self.store.create_run(process_id, batch_ref, report_date, 'STARTED', process_info['start_time'])
         logger.info(f"[{process_id}] Начат процесс обработки пакета {batch_ref} на дату {report_date}")
         return process_id
     
@@ -71,6 +77,7 @@ class Orchestrator:
                 'details': details
             })
             logger.info(f"[{process_id}] {step_name}: {status} - {details}")
+        self.store.add_step(process_id, step_name, status, details, datetime.now().isoformat())
     
     def load_krs_from_db(self, report_date: str) -> Dict[str, pd.DataFrame]:
         """Загрузить КРС данные из БД"""
@@ -92,13 +99,28 @@ class Orchestrator:
         logger.info(f" Загружено ОРПРР таблиц: {len(tables)} - {list(tables.keys())}")
         return tables
     
+    def _validate_service(self, service, url, local_validator, tables, report_date, batch_ref, process_id):
+        """Валидация через HTTP-сервис (если задан URL) с сквозным process_id; иначе — локально."""
+        if not url:
+            return local_validator.validate_tables(tables, report_date, batch_ref)
+        from ..services.service_app import ServiceClient
+        try:
+            result = ServiceClient(url).validate(service, tables, report_date, batch_ref, process_id)
+            self.log_step(process_id, f"CALL_{service}_SERVICE", "SUCCESS", f"{url}/validate")
+            return result
+        except Exception as e:
+            self.log_step(process_id, f"CALL_{service}_SERVICE", "ERROR", f"{url}/validate: {e}")
+            logger.error(f"[{process_id}] сервис {service} недоступен, валидация локально: {e}")
+            return local_validator.validate_tables(tables, report_date, batch_ref)
+
     def validate_krs(self, tables: Dict[str, pd.DataFrame], 
                      report_date: str, batch_ref: str = "",
                      process_id: str = "") -> ValidationResult:
         """Валидация КРС"""
         self.log_step(process_id, "VALIDATE_KRS", "RUNNING", "")
         
-        result = self.krs_validator.validate_tables(tables, report_date, batch_ref)
+        result = self._validate_service("КРС", KRS_SERVICE_URL, self.krs_validator,
+                                        tables, report_date, batch_ref, process_id)
         result.process_id = process_id
         
         status = "SUCCESS" if result.is_valid else "FAILED"
@@ -113,7 +135,8 @@ class Orchestrator:
         """Валидация ОРПРР"""
         self.log_step(process_id, "VALIDATE_ORPRR", "RUNNING", "")
         
-        result = self.orprr_validator.validate_tables(tables, report_date, batch_ref)
+        result = self._validate_service("ОРПРР", ORPRR_SERVICE_URL, self.orprr_validator,
+                                        tables, report_date, batch_ref, process_id)
         result.process_id = process_id
         
         status = "SUCCESS" if result.is_valid else "FAILED"
@@ -168,6 +191,7 @@ class Orchestrator:
             raise ValueError(f"mode должен быть full, tables или cross, передано: {mode}")
         run_tables = mode in ("full", "tables")
         run_cross = mode in ("full", "cross")
+        self.store.update_run(process_id, mode=mode)
         self.process_registry[process_id]["mode"] = mode
         
         # 2. Загрузить данные (из БД если не предоставлены параметры)
@@ -217,6 +241,9 @@ class Orchestrator:
                     except Exception as e:
                         logger.error(f"Ошибка сверки {svc_name}: {e}")
 
+        # 5c. Data Lineage процесса (откуда загружены таблицы и что с чем сверено)
+        self._record_lineage(process_id, krs_tables, orprr_tables, krs_result, orprr_result)
+
         # 6. Определить статус
         blocking_issues = (
             krs_result.blocking_issues + 
@@ -261,15 +288,47 @@ class Orchestrator:
         self.process_registry[process_id]['krs_validation'] = krs_result.to_dict()
         self.process_registry[process_id]['orprr_validation'] = orprr_result.to_dict()
         self.process_registry[process_id]['cross_service_issues'] = [issue.to_dict() for issue in cross_issues]
+        self.store.finish_run(process_id, self.process_registry[process_id]['status'],
+                              datetime.now().isoformat(), self.process_registry[process_id])
         
         return orchestration_result
     
     def get_process_status(self, process_id: str) -> Dict:
-        """Получить статус процесса"""
+        """Статус процесса: из памяти, а если сервер перезапускался — из БД"""
         if process_id in self.process_registry:
             return self.process_registry[process_id]
+        run = self.store.get_run(process_id)
+        if run:
+            return run
         return {'error': f'Процесс {process_id} не найден'}
-    
+
     def get_execution_history(self):
-        """Получить историю выполнения"""
-        return self.process_registry
+        """История процессов: из БД (по времени старта), текущие данные из памяти поверх"""
+        history = {}
+        for r in self.store.list_runs():
+            history[r['process_id']] = {
+                'process_id': r['process_id'], 'batch_ref': r['batch_ref'], 'report_date': r['report_date'],
+                'mode': r['mode'] or 'full', 'status': r['status'], 'start_time': r['started_at'], 'steps': [],
+            }
+        history.update(self.process_registry)
+        return history
+
+    def _record_lineage(self, process_id, krs_tables, orprr_tables, krs_result, orprr_result):
+        from .lineage_tracker import build_edges
+        edges = build_edges(
+            {'КРС': krs_tables or {}, 'ОРПРР': orprr_tables or {}},
+            {'КРС': getattr(krs_result, 'consistency_stats', []) or [],
+             'ОРПРР': getattr(orprr_result, 'consistency_stats', []) or []})
+        self.store.add_lineage(process_id, edges, datetime.now().isoformat())
+
+    def get_lineage(self, process_id: str):
+        """Data Lineage процесса: рёбра LOAD и CROSS_REF"""
+        return self.store.get_lineage(process_id)
+
+    def get_dashboard(self):
+        """Агрегаты по процессам и шагам для дашборда"""
+        return self.store.dashboard()
+
+    def get_steps(self, process_id: str):
+        """Шаги процесса с временем между шагами (из БД)"""
+        return self.store.get_steps(process_id)
