@@ -97,7 +97,7 @@ function ServiceIssues({ serviceName, issues }) {
                 return (
                   <tr key={k}>
                     <td>{i.table || 'N/A'}</td>
-                    <td>{i.row_id || 'N/A'}</td>
+                    <td>{i.row_id != null ? i.row_id : 'N/A'}</td>
                     <td>{field}</td>
                     <td className="col-type"><span className="badge badge-error">{i.type || 'Unknown'}</span></td>
                     <td>{details}</td>
@@ -147,6 +147,70 @@ function CrossChecks({ cross, blocking }) {
 }
 
 // Модальное окно «Process Details»
+function ProcessSteps({ processId }) {
+  const [rows, setRows] = useState(null);
+  const [live, setLive] = useState(true);
+  useEffect(() => {
+    let cancelled = false;
+    let timer = null;
+    const poll = () => {
+      api.get(`/processes/${processId}/steps`)
+        .then(r => {
+          if (cancelled) return;
+          setRows(r.data.steps || []);
+          // опрос продолжается, пока процесс не завершён: ORCHESTRATION — финальный шаг
+          const done = (r.data.steps || []).some(s => s.step_name === 'ORCHESTRATION');
+          if (done) setLive(false);
+          else timer = setTimeout(poll, 1500);
+        })
+        .catch(() => { if (!cancelled) setRows([]); });
+    };
+    poll();
+    return () => { cancelled = true; if (timer) clearTimeout(timer); };
+  }, [processId]);
+  if (rows === null) return <div className="loading">Загрузка шагов...</div>;
+  if (!rows.length) return <div className="info-message">Шагов нет</div>;
+  const maxMs = Math.max(1, ...rows.map(r => r.since_prev_ms || 0));
+  return (
+    <div>
+      <h3>Шаги процесса {live ? <span style={{ fontSize: 12, color: '#4a90d9' }}>● обновляется</span> : null}</h3>
+      <div className="table-wrapper">
+        <table>
+          <thead>
+            <tr>
+              <th>#</th>
+              <th>Шаг</th>
+              <th>Статус</th>
+              <th>Время</th>
+              <th>От предыдущего шага, мс</th>
+              <th>Детали</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map(s => (
+              <tr key={s.step_no}>
+                <td>{s.step_no}</td>
+                <td>{s.step_name}</td>
+                <td>{s.status}</td>
+                <td>{s.ts}</td>
+                <td>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <div style={{ width: 120, background: '#eee', height: 8, borderRadius: 4 }}>
+                      <div style={{ width: `${((s.since_prev_ms || 0) / maxMs) * 100}%`, background: '#4a90d9', height: 8, borderRadius: 4 }} />
+                    </div>
+                    <span>{s.since_prev_ms ?? ''}</span>
+                  </div>
+                </td>
+                <td>{s.details}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
 export default function ProcessDetails({ processId, onClose }) {
   const [data, setData] = useState(null);
   const [error, setError] = useState(null);
@@ -180,6 +244,7 @@ export default function ProcessDetails({ processId, onClose }) {
           {!error && !data && <div className="loading">Loading...</div>}
           {data && (
             <>
+              <ProcessSteps processId={processId} />
               {showTables && (<>
               <h3>KRS (Credit Reference System)</h3>
               <ServiceIssues serviceName="KRS" issues={krs} />

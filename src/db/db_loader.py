@@ -234,8 +234,9 @@ class ServiceRunLogger:
 
 if __name__ == '__main__':
     # Тест загрузки
-    krs_loader = KRSDataLoader(r'C:\Users\Marat\Downloads\test\BD\krs.db')
-    orprr_loader = ORPRRDataLoader(r'C:\Users\Marat\Downloads\test\BD\orprr.db')
+    from config import KRS_DB, ORPRR_DB
+    krs_loader = KRSDataLoader(str(KRS_DB))
+    orprr_loader = ORPRRDataLoader(str(ORPRR_DB))
     
     print(" КРС таблицы:")
     krs_tables = krs_loader.load_all_tables()

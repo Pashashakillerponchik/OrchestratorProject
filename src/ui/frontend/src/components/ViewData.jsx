@@ -14,11 +14,20 @@ export default function ViewData() {
     (async () => {
       try {
         const out = {};
+        const problems = [];
         for (const service of ['KRS', 'ORPRR']) {
-          const res = await api.get('/data/tables', { params: { service } });
-          out[service] = (res.data.tables || []).filter((t) => FILTERS[service].some((it) => t.toLowerCase().includes(it.toLowerCase())));
+          try {
+            const res = await api.get('/data/tables', { params: { service } });
+            out[service] = (res.data.tables || []).filter((t) => FILTERS[service].some((it) => t.toLowerCase().includes(it.toLowerCase())));
+          } catch (err) {
+            out[service] = [];
+            problems.push(service === 'KRS' ? 'сервис КРС недоступен' : 'сервис ОРПРР недоступен');
+          }
         }
-        if (!cancelled) setLists(out);
+        if (!cancelled) {
+          setLists(out);
+          if (problems.length) setError(problems.join('; ') + ' — запустите сервис и обновите страницу');
+        }
       } catch (err) {
         if (!cancelled) setError(err.message);
       }

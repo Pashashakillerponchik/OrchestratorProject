@@ -4,9 +4,11 @@ import ProcessDetails from './components/ProcessDetails.jsx';
 import DataGeneration from './components/DataGeneration.jsx';
 import ViewData from './components/ViewData.jsx';
 import Help from './components/Help.jsx';
+import Dashboard from './components/Dashboard.jsx';
 
 const TABS = [
   { id: 'process', label: 'Process' },
+  { id: 'dashboard', label: 'Dashboard' },
   { id: 'generate', label: 'Generate Data' },
   { id: 'viewdata', label: 'View Data' },
   { id: 'help', label: 'Help' },
@@ -38,6 +40,7 @@ export default function App() {
           <RecentProcesses onOpen={setOpenProcess} refreshKey={refreshKey} />
         </div>
       )}
+      {tab === 'dashboard' && <div className="tab-content active"><Dashboard /></div>}
       {tab === 'generate' && <div className="tab-content active"><DataGeneration /></div>}
       {tab === 'viewdata' && <div className="tab-content active"><ViewData /></div>}
       {tab === 'help' && <div className="tab-content active"><Help /></div>}
