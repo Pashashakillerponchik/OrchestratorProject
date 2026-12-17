@@ -81,7 +81,7 @@ python run_web.py
 
 Режим разработки интерфейса с горячей перезагрузкой: `npm run dev` в `src\ui\frontend` (порт 5173, `/api` проксируется на `localhost:5000`; сервер должен быть запущен).
 
-> История процессов и шаги хранятся в `BD/process.db` и сохраняются после перезапуска сервера (см. раздел 8).
+> История процессов хранится в памяти сервера: после перезапуска список процессов очищается.
 
 ---
 
@@ -121,9 +121,8 @@ python run_web.py
 | `chk_date` | корректность даты (ISO или Unix-время в секундах; пусто и `None` — не ошибка) |
 | `chk_date_order` | порядок дат (начало ≤ конец) |
 | `chk_isin` | ISIN: формат и контрольная сумма ISO 6166 (суффикс `NEW` снимается) |
-| `chk_isin` (формат) | для `ads_tis_*.isin`: только формат, контрольная сумма не проверяется |
 | `chk_currency` | код валюты ISO 4217 (буквенный или числовой) |
-| `chk_account20` | счёт — 19 или 20 цифр |
+| `chk_account20` | счёт — 20 цифр |
 | `chk_inn` | ИНН — 10 или 12 цифр |
 | `chk_lei` | LEI — 20 символов |
 | `chk_mic` | MIC — 4 буквы (ISO 10383) |
@@ -192,8 +191,6 @@ python run_web.py
 | GET | `/api/data/incorrect-records` | детали процесса: ошибки КРС и ORPRR, сквозные (`cross`, `cross_count`, `cross_blocking`), `mode` |
 | GET | `/api/data/incorrect` | то же, с параметрами `process_id`, `service`, `limit` |
 | GET | `/api/consistency` | сверка операций процесса (`process_id`) |
-| GET | `/api/processes/<process_id>/steps` | шаги процесса с временем между шагами |
-| GET | `/api/processes/<process_id>/lineage` | Data Lineage процесса: рёбра `LOAD` и `CROSS_REF` |
 | GET | `/api/dashboard/summary` | сводка по процессам |
 | GET | `/api/data/tables` | таблицы сервиса (`service`) |
 | GET | `/api/data/table-data` | данные таблицы (`service`, `table_name`, `limit`, до 1000 строк) |
@@ -218,55 +215,3 @@ python -m pytest tests -q
 | `test_all_errors.py` | режим «все строки и все колонки» портит каждую ячейку; обычная генерация портит одну колонку в строке |
 
 ---
-
-## 8. Хранилище процессов, Data Lineage и SQL
-
-Файл `BD/process.db` создаётся при запуске. Схема — `src/orchestrator/process_schema.sql`.
-
-| Объект | Назначение |
-|---|---|
-| `process_run` | запуск: `process_id` (сквозной ID), пакет, дата отчёта, режим, статус, время, итог (`result_json`) |
-| `process_step` | шаги запуска по порядку (`step_no`) |
-| `process_lineage` | рёбра Data Lineage: `LOAD` (БД → валидация таблицы), `CROSS_REF` (таблица → таблица по правилу сверки) |
-| `trg_step_failed` | триггер: шаг `FAILED`/`ERROR` переводит процесс в `FAILED`, если он не `COMPLETED` |
-| `v_process_status` | представление: число шагов, ошибок, длительность процесса |
-
-Пример: процессы с ошибками.
-
-```sql
-SELECT process_id, batch_ref, report_date, status, steps_total, steps_failed, duration_sec
-FROM v_process_status
-WHERE status = 'FAILED'
-ORDER BY first_step_at DESC;
-```
-
-Пример: рёбра lineage процесса.
-
-```sql
-SELECT edge_type, source, target, check_name, rows_in, rows_matched, mismatches
-FROM process_lineage
-WHERE process_id = ?
-ORDER BY lineage_id;
-```
-
-Подробности и замеры — в `docs/ARCHITECTURE.md`.
-
----
-
-## 9. Сервисы, статусы и дашборд
-
-**Сервисы валидации.** Каждый сервис запускается отдельно:
-```
-python -m src.services.service_app КРС  5101
-python -m src.services.service_app ОРПРР 5102
-```
-Оркестратор вызывает их, если заданы переменные окружения `KRS_SERVICE_URL` и `ORPRR_SERVICE_URL`. Сквозной `process_id` передаётся заголовком `X-Process-Id`. Если сервис недоступен, шаг `CALL_<сервис>_SERVICE` получает статус `ERROR`, а валидация выполняется локально.
-
-**Пересчёт статусов.** Скрипт `src/orchestrator/process_status_refresh.sql` пересчитывает статусы процессов по шагам и печатает сводку:
-```
-sqlite3 BD/process.db < src/orchestrator/process_status_refresh.sql
-```
-
-**Дашборд.** Вкладка Dashboard на сайте: итоги, статусы, процессы по дням, шаги с ошибками, длительность шагов. Данные — `GET /api/dashboard/summary`.
-
-**Записка.** Архитектурные решения и узкие места — в `docs/ARCHITECTURE.md`.

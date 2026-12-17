@@ -33,6 +33,7 @@ function ResultTable({ result }) {
 export default function DataGeneration() {
   const [mode, setMode] = useState('manual');
   const [service, setService] = useState('KRS');
+  const [reportDate, setReportDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [configs, setConfigs] = useState({});    // { table: { checked, rows, errors } } для ручного режима
   const [rows, setRows] = useState(100);
   const [errors, setErrors] = useState(10);
@@ -47,12 +48,14 @@ export default function DataGeneration() {
     let cancelled = false;
     setManualTables(null);
     api.get('/data/tables', { params: { service } })
+      .catch((err) => ({ data: { tables: [], error: err.response?.data?.error || 'сервис недоступен' } }))
       .then((res) => {
         if (cancelled) return;
         const all = res.data.tables || [];
         const allowed = TABLES_BY_SERVICE[service];
         const tables = all.filter((t) => allowed.some((it) => t.toLowerCase().includes(it.toLowerCase())));
         setManualTables(tables);
+        if (res.data.error) setError(`${res.data.error} — запустите сервис и выберите режим снова`);
         setConfigs(Object.fromEntries(tables.map((t) => [t, { checked: false, rows: 100, errors: 10 }])));
       })
       .catch((err) => { if (!cancelled) setError(err.message); });
@@ -70,6 +73,7 @@ export default function DataGeneration() {
     setLoading(true); setError(null); setResult(null);
     try {
       const res = await api.post('/data/generate', {
+      report_date: reportDate,
         service,
         tables: chosen.map(([name, c]) => ({ name, rows: c.rows, error_rate: c.errors })),
       });
@@ -85,6 +89,7 @@ export default function DataGeneration() {
     setLoading(true); setError(null); setResult(null);
     try {
       const res = await api.post('/data/generate', {
+      report_date: reportDate,
         service,
         tables: TABLES_BY_SERVICE[service].map((name) => ({ name, rows, error_rate: errors })),
         all_errors: allErrors,
@@ -130,6 +135,10 @@ export default function DataGeneration() {
   return (
     <div className="card">
       <h2>Generate Test Data</h2>
+      <div className="input-group" style={{ maxWidth: 260 }}>
+        <label>Дата отчёта (report_date)</label>
+        <input type="date" value={reportDate} onChange={(e) => setReportDate(e.target.value)} />
+      </div>
 
       <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16, marginBottom: 24 }}>
         {modeCard('manual', ' Manual Selection', 'Choose tables individually with custom rows & errors for each')}

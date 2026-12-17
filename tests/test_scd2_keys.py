@@ -79,7 +79,8 @@ def test_reference_check_not_silently_skipped():
 
 def test_positions_physical_name_matches_db_schema():
     import sqlite3
-    con = sqlite3.connect(os.path.join(ROOT, "BD", "orprr.db"))
+    from config import ORPRR_DB
+    con = sqlite3.connect(str(ORPRR_DB))
     names = {r[0] for r in con.execute("select name from sqlite_master where type='table'")}
     con.close()
     assert "calypso_vtb_securities_positions_202610271244" in names
@@ -88,7 +89,7 @@ def test_positions_physical_name_matches_db_schema():
 def test_single_api_route_for_incorrect_records():
     from src.orchestrator.orchestrator import Orchestrator
     from src.ui.api import OrchestratorAPI
-    api = OrchestratorAPI(Orchestrator(), lineage_repo=None)
+    api = OrchestratorAPI(Orchestrator())
     rules = [r for r in api.app.url_map.iter_rules() if r.rule == "/api/data/incorrect-records"]
     assert len(rules) == 1
     assert rules[0].endpoint == "get_incorrect_records"

@@ -36,7 +36,7 @@ def _body(mode):
 @pytest.fixture
 def client():
     orch = Orchestrator()
-    api = OrchestratorAPI(orch, lineage_repo=None)
+    api = OrchestratorAPI(orch)
     return api.app.test_client(), orch
 
 

@@ -62,7 +62,7 @@ CONFIG = {
         not_null=['position_id'], unique=[['position_id']], isin=['product_code_isin'],
         date_cols=['value_date', 'maturity_date'], decimal_cols=['position_quantity', 'trade_price'],
         bid_ask=('pricer_price_bid_vd', 'pricer_price_ask_vd'), inn=['issuer_attr_inn'],
-        empty=['vtb_future_contract_ctd_current_rate']),
+        allowed_empty=['vtb_future_contract_ctd_current_rate']),  # спецификация п.17: колонка может быть пустой
     'calypso_pao_mortage_amortization': dict(
         not_null=['calypso_id'], unique=[['batch_ref', 'rep_part_num', 'calypso_id', 'amortization_date']],
         date_cols=['position_date', 'value_date', 'amortization_date'],

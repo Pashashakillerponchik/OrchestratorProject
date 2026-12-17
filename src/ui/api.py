@@ -6,7 +6,7 @@ from flasgger import Swagger
 import logging
 import os
 import sys
-import sqlite3
+
 import openpyxl
 import random
 from pathlib import Path
@@ -14,7 +14,7 @@ from pathlib import Path
 # Добавить родительскую директорию в path для импортов
 sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
-from config import KRS_DB, ORPRR_DB, EXCEL_KRS, EXCEL_ORPRR
+from config import PROCESS_DB
 from .spec_parser import SpecificationParser
 from .smart_data_generator import SmartDataGenerator
 
@@ -27,10 +27,9 @@ logger.info("API module loaded")
 
 
 class OrchestratorAPI:
-    def __init__(self, orchestrator, lineage_repo):
+    def __init__(self, orchestrator):
         logger.info(" OrchestratorAPI initializing...")
         self.orchestrator = orchestrator
-        self.lineage_repo = lineage_repo
         
         # Инициализировать генератор данных
         try:
@@ -101,15 +100,6 @@ class OrchestratorAPI:
         self.swagger = Swagger(self.app, template=swagger_template)
         self.setup_routes()
         
-    def _load_excel_to_db(self, excel_file, db_file):
-        """Excel -> БД: та же загрузка, что и при старте (run_web._load_excel_file)."""
-        from config import KRS_TABLES, ORPRR_TABLES
-        from run_web import _load_excel_file
-        is_krs = str(db_file) == str(KRS_DB)
-        allowed = KRS_TABLES if is_krs else ORPRR_TABLES
-        _load_excel_file(str(excel_file), str(db_file), 'КРС' if is_krs else 'ОРПРР', allowed)
-        return len(allowed)
-
     def setup_routes(self):
         """Маршруты API"""
         
@@ -140,15 +130,29 @@ class OrchestratorAPI:
         def db_status():
             """Статус подключения к БД"""
             logger.debug("GET /api/db/status")
-            krs_exists = KRS_DB.exists()
-            orprr_exists = ORPRR_DB.exists()
-            
-            logger.info(f"DB Status: KRS={krs_exists}, ORPRR={orprr_exists}")
-            
+            KRS_SERVICE_URL = os.environ.get("KRS_SERVICE_URL", "")
+            ORPRR_SERVICE_URL = os.environ.get("ORPRR_SERVICE_URL", "")
+            from src.services.service_app import ServiceClient
+
+            def probe(name, url):
+                if not url:
+                    return {'url': '', 'available': False, 'error': 'URL не задан (переменная окружения)'}
+                try:
+                    import requests
+                    r = requests.get(f"{url.rstrip('/')}/health", timeout=3)
+                    r.raise_for_status()
+                    return {'url': url, 'available': True, 'status': r.json().get('status', 'UP')}
+                except Exception as e:
+                    return {'url': url, 'available': False, 'error': str(e)}
+
+            krs = probe('КРС', KRS_SERVICE_URL)
+            orprr = probe('ОРПРР', ORPRR_SERVICE_URL)
+            logger.info(f"Services: КРС={krs.get('available')}, ОРПРР={orprr.get('available')}")
             return jsonify({
-                'krs_db': {'path': str(KRS_DB), 'available': krs_exists},
-                'orprr_db': {'path': str(ORPRR_DB), 'available': orprr_exists},
-                'mode': 'DATABASE' if (krs_exists and orprr_exists) else 'SAMPLE_DATA'
+                'krs_service': krs,
+                'orprr_service': orprr,
+                'process_db': {'path': str(PROCESS_DB), 'available': PROCESS_DB.exists()},
+                'mode': 'SERVICES' if (krs['available'] and orprr['available']) else 'DEGRADED',
             })
         
         @self.app.route('/api/validate/orchestrate', methods=['POST'])
@@ -164,8 +168,35 @@ class OrchestratorAPI:
                 if mode not in ('full', 'tables', 'cross'):
                     return jsonify({'error': f"mode должен быть full, tables или cross, передано: {mode}"}), 400
                 logger.debug(f"  Orchestration request: batch={batch_ref}, date={report_date}")
-                
-                # Если переданы таблицы - используем их
+
+                # Процесс выполняется в фоне; шаги появляются в БД по мере выполнения,
+                # интерфейс опрашивает /api/processes/<id>/steps и статус процесса.
+                if 'krs_tables' not in data or 'orprr_tables' not in data:
+                    import threading
+                    pid_holder = {}
+                    started = threading.Event()
+
+                    def _background():
+                        try:
+                            res = self.orchestrator.process_orchestration_flow(
+                                krs_tables=None, orprr_tables=None, report_date=report_date,
+                                batch_ref=batch_ref, mode=mode, process_id=None,
+                                on_start=lambda pid: (pid_holder.update(pid=pid), started.set()))
+                            logger.info(f" Orchestration completed: status={res['status']}")
+                        except Exception as e:
+                            logger.error(f" Background orchestration error: {e}", exc_info=True)
+                            if 'pid' in pid_holder:
+                                self.orchestrator.mark_failed(pid_holder['pid'], str(e))
+                            started.set()
+
+                    threading.Thread(target=_background, daemon=True).start()
+                    started.wait(timeout=10)
+                    pid = pid_holder.get('pid')
+                    if not pid:
+                        return jsonify({'error': 'process did not start'}), 500
+                    return jsonify({'process_id': pid, 'status': 'RUNNING', 'mode': mode}), 202
+
+                # Если переданы таблицы - используем их (синхронно, как раньше)
                 if 'krs_tables' in data and 'orprr_tables' in data:
                     logger.info("  Using provided tables from request")
                     from pandas import DataFrame
@@ -202,287 +233,76 @@ class OrchestratorAPI:
                 logger.error(f" Orchestration error: {str(e)}", exc_info=True)
                 return jsonify({'error': str(e)}), 500
         
+        def _service_client(service):
+            """HTTP-клиент сервиса по имени: КРС или ОРПРР (ORPRR/KRS из старого интерфейса тоже принимаются)."""
+            from src.services.service_app import ServiceClient
+            name = {'KRS': 'КРС', 'ORPRR': 'ОРПРР'}.get(service, service)
+            url = os.environ.get('KRS_SERVICE_URL' if name == 'КРС' else 'ORPRR_SERVICE_URL', '') if name in ('КРС', 'ОРПРР') else ''
+            if not url:
+                raise ValueError(f"адрес сервиса {name} не задан (KRS_SERVICE_URL / ORPRR_SERVICE_URL)")
+            return ServiceClient(url), name
+
         @self.app.route('/api/data/reset', methods=['POST'])
         def reset_data():
-            """Сбросить данные на исходные из Excel"""
-            logger.info("POST /api/data/reset - Resetting data to original")
-            try:
-                # Excel file paths
-                excel_krs = Path(EXCEL_KRS)
-                excel_orprr = Path(EXCEL_ORPRR)
-                
-                results = {}
-                
-                # Reset KRS
-                if excel_krs.exists():
-                    logger.info("  Loading KRS data from Excel...")
-                    krs_count = self._load_excel_to_db(str(excel_krs), str(KRS_DB))
-                    results['krs'] = {'success': True, 'tables_loaded': krs_count}
-                    logger.info(f"   KRS reset: {krs_count} tables")
-                else:
-                    logger.warning(f"  KRS Excel not found: {excel_krs}")
-                    results['krs'] = {'success': False, 'error': 'Excel file not found'}
-                
-                # Reset ORPRR
-                if excel_orprr.exists():
-                    logger.info("  Loading ORPRR data from Excel...")
-                    orprr_count = self._load_excel_to_db(str(excel_orprr), str(ORPRR_DB))
-                    results['orprr'] = {'success': True, 'tables_loaded': orprr_count}
-                    logger.info(f"   ORPRR reset: {orprr_count} tables")
-                else:
-                    logger.warning(f"  ORPRR Excel not found: {excel_orprr}")
-                    results['orprr'] = {'success': False, 'error': 'Excel file not found'}
-                
-                logger.info(" Data reset completed")
-                
-                return jsonify({
-                    'success': True,
-                    'message': 'Data reset to original from Excel files',
-                    'results': results
-                })
-                
-            except Exception as e:
-                logger.error(f" Reset data error: {e}", exc_info=True)
-                return jsonify({'error': str(e)}), 500
-        
+            """Сбросить данные сервисов на исходные из их Excel (каждый сервис — свою БД)"""
+            logger.info("POST /api/data/reset - сброс сервисов из Excel")
+            results = {}
+            for service in ('KRS', 'ORPRR'):
+                try:
+                    client, name = _service_client(service)
+                    ok = client.reload()
+                    results[service.lower()] = {'success': ok} if ok else {'success': False, 'error': 'reload failed'}
+                except Exception as e:
+                    results[service.lower()] = {'success': False, 'error': str(e)}
+            status = 200 if all(r.get('success') for r in results.values()) else 503
+            return jsonify(results), status
+
         @self.app.route('/api/data/generate', methods=['POST'])
         @self.app.route('/api/data/generate-with-errors', methods=['POST'])
         def generate_data():
-            """Генерировать тестовые данные для конкретных таблиц"""
-            logger.debug("POST /api/data/generate")
+            """Генерация тестовых данных — в БД соответствующего сервиса"""
+            data = request.json or {}
+            service = data.get('service', 'KRS')
+            if not data.get('tables'):
+                return jsonify({'error': 'tables configuration required'}), 400
             try:
-                data = request.json or {}
-                service = data.get('service', 'KRS')
-                tables_config = data.get('tables', [])
-                auto_errors = data.get('auto_errors', False)  # Автоматически добавить ошибки
-                all_errors = bool(data.get('all_errors', False))  # ошибки во всех строках и всех колонках
-                
-                if not tables_config:
-                    return jsonify({'error': 'tables configuration required'}), 400
-                
-                logger.info(f"Generating test data for {service}: {len(tables_config)} tables")
-                
-                if service == 'KRS':
-                    db_path = str(KRS_DB)
-                    default_error_rate = 80 if auto_errors else 0  # 80% ошибок для КРС
-                elif service == 'ORPRR':
-                    db_path = str(ORPRR_DB)
-                    default_error_rate = 70 if auto_errors else 0  # 70% ошибок для ОРПРР
-                else:
-                    db_path = str(KRS_DB)
-                    default_error_rate = 0
-                
-                # Один общий пул значений на весь запрос: одинаковые по смыслу колонки разных таблиц совпадают
-                self.data_generator.reset_pool()
-                generated_tables = []
-                total_rows = 0
-                total_errors = 0
-                
-                try:
-                    conn = sqlite3.connect(db_path)
-                    conn.row_factory = sqlite3.Row
-                    cursor = conn.cursor()
-                    
-                    for table_cfg in tables_config:
-                        table_key = table_cfg.get('name')
-                        
-                        # Маппинг ключей на полные имена таблиц для ОРПРР
-                        if service == 'ORPRR':
-                            orprr_key_mapping = {
-                                'market_data': 'calypso_marketdataexportreport_',
-                                'stocks': 'cbonds_stocks_202610271422',
-                                'limits': 'v_0409634_v1',
-                                'emissions': 'cbonds_emissions_202610271414',
-                                'mortage': 'calypso_pao_mortage_amortization',
-                                'livetrades': 'calypso_mrm_qrm_pao_check_livetrades_202610271058',
-                                'positions': 'calypso_vtb_securities_positions_202610271244',
-                            }
-                            table_name = orprr_key_mapping.get(table_key, table_key)
-                        else:
-                            table_name = table_key
-                        num_rows = table_cfg.get('rows', 100)
-                        # Получить количество ошибок (может быть 'error_rate' или 'errors' или 'num_errors')
-                        num_errors = table_cfg.get('errors') or table_cfg.get('num_errors') or table_cfg.get('error_rate') or default_error_rate
-                        if all_errors:
-                            num_errors = num_rows
-                        
-                        logger.info(f"  Table: {table_name}, rows={num_rows}, error_rate from config={table_cfg.get('error_rate')}, errors={table_cfg.get('errors')}, num_errors={table_cfg.get('num_errors')}, final_num_errors={num_errors}")
-                        
-                        if not table_name:
-                            continue
-                        
-                        error_rate = (num_errors / num_rows) if num_rows > 0 else 0
-                        
-                        cursor.execute(f"PRAGMA table_info([{table_name}])")
-                        columns_info = cursor.fetchall()
-                        columns = [col[1] for col in columns_info]
-                        col_types = {col[1]: col[2] for col in columns_info}
-                        
-                        if not columns:
-                            continue
-                        
-                        cursor.execute(f"DELETE FROM [{table_name}]")
-                        
-                        rows_data = []
-                        error_rows_indices = set(random.sample(range(num_rows), min(num_errors, num_rows))) if num_errors > 0 else set()
-                        
-                        # Использовать SmartDataGenerator для реалистичных данных
-                        rows_data = self.data_generator.generate_rows(
-                            table_name=table_name,
-                            columns=columns,
-                            num_rows=num_rows,
-                            error_rows=list(error_rows_indices), all_columns=all_errors
-                        )
-                        
-                        if rows_data:
-                            placeholders = ', '.join(['?' for _ in columns])
-                            insert_sql = f"INSERT INTO [{table_name}] ({', '.join([f'[{col}]' for col in columns])}) VALUES ({placeholders})"
-                            
-                            # Подсчитаем реально инъектированные ошибки
-                            actual_error_count = 0
-                            for row_dict in rows_data:
-                                # Проверить есть ли ###INVALID###VALUE### в этой строке
-                                has_error = any(v == '###INVALID###VALUE###' for v in row_dict.values())
-                                if has_error:
-                                    actual_error_count += 1
-                                col_values = [row_dict.get(col) for col in columns]
-                                cursor.execute(insert_sql, col_values)
-                            
-                            conn.commit()
-                            logger.info(f"    Inserted {len(rows_data)} rows with {actual_error_count} errors")
-                        
-                        # Подсчитаем реально созданные ошибки
-                        actual_errors = len(error_rows_indices)
-                        
-                        generated_tables.append({
-                            'name': table_name,
-                            'rows_generated': num_rows,
-                            'rows_with_errors': actual_errors,
-                            'error_rate': (actual_errors / num_rows * 100) if num_rows > 0 else 0
-                        })
-                        
-                        total_rows += num_rows
-                        total_errors += actual_errors
-                    
-                    conn.close()
-                    
-                    return jsonify({
-                        'success': True,
-                        'service': service,
-                        'tables_generated': len(generated_tables),
-                        'total_rows': total_rows,
-                        'total_rows_with_errors': total_errors,
-                        'generated_tables': generated_tables
-                    })
-                    
-                except Exception as db_error:
-                    logger.error(f"Database error: {db_error}")
-                    return jsonify({'error': f'Database error: {str(db_error)}'}), 500
-                    
+                client, name = _service_client(service)
+                return jsonify(client.generate({
+                    'report_date': data.get('report_date'),
+                    'tables': data.get('tables', []),
+                    'auto_errors': data.get('auto_errors', False),
+                    'all_errors': bool(data.get('all_errors', False)),
+                }))
             except Exception as e:
-                logger.error(f"Generate data error: {e}", exc_info=True)
-                return jsonify({'error': str(e)}), 500
-        
+                logger.error(f"Generate data error: {e}")
+                return jsonify({'error': str(e)}), 503
+
         @self.app.route('/api/data/table-data', methods=['GET'])
         def get_table_data():
-            """Получить данные из таблицы"""
-            logger.debug("GET /api/data/table-data")
+            """Данные таблицы — из сервиса-владельца"""
+            service = request.args.get('service', 'KRS')
+            table_name = request.args.get('table_name')
+            limit = request.args.get('limit', 1000, type=int)
+            if not table_name:
+                return jsonify({'error': 'table_name required'}), 400
             try:
-                service = request.args.get('service', 'KRS')
-                table_name = request.args.get('table_name')
-                limit = request.args.get('limit', 1000, type=int)
-                
-                if not table_name:
-                    return jsonify({'error': 'table_name required'}), 400
-                
-                if service == 'KRS':
-                    db_path = str(KRS_DB)
-                elif service == 'ORPRR':
-                    db_path = str(ORPRR_DB)
-                else:
-                    db_path = str(KRS_DB)
-                
-                try:
-                    conn = sqlite3.connect(db_path)
-                    conn.row_factory = sqlite3.Row
-                    cursor = conn.cursor()
-                    
-                    # Получить структуру таблицы
-                    cursor.execute(f"PRAGMA table_info([{table_name}])")
-                    columns = [row[1] for row in cursor.fetchall()]
-                    
-                    # Получить данные
-                    cursor.execute(f"SELECT * FROM [{table_name}] LIMIT ?", (limit,))
-                    rows = cursor.fetchall()
-                    
-                    # Преобразовать в список словарей
-                    data = [dict(row) for row in rows]
-                    
-                    conn.close()
-                    
-                    logger.info(f"  Loaded {len(data)} rows from {table_name}")
-                    
-                    return jsonify({
-                        'success': True,
-                        'service': service,
-                        'table_name': table_name,
-                        'columns': columns,
-                        'data': data,
-                        'count': len(data)
-                    })
-                except Exception as db_error:
-                    logger.error(f"  Database error: {db_error}")
-                    return jsonify({'error': f'Database error: {str(db_error)}'}), 500
-                    
+                client, name = _service_client(service)
+                return jsonify(client.table_data(table_name, limit))
             except Exception as e:
-                logger.error(f" Get table data error: {e}", exc_info=True)
-                return jsonify({'error': str(e)}), 500
+                return jsonify({'error': str(e)}), 503
 
         @self.app.route('/api/data/tables', methods=['GET'])
         def get_tables():
-            """Получить таблицы сервиса из БД (фильтрованэ дубликаты)"""
-            logger.debug("GET /api/data/tables")
+            """Таблицы сервиса — из его БД"""
+            service = request.args.get('service', 'KRS')
             try:
-                service = request.args.get('service', 'KRS')
-                
-                if service == 'KRS':
-                    db_path = str(KRS_DB)
-                elif service == 'ORPRR':
-                    db_path = str(ORPRR_DB)
-                else:
-                    db_path = str(KRS_DB)
-                
-                # Обрезанные таблицы для фильтрации
-                truncated_names = {
-                    'calypso_pao_mortage_amortizatio',  # обрезанный вариант
-                    'calypso_mrm_qrm_pao_check_livet',  # обрезанный вариант
-                    'calypso_vtb_securities_position',   # обрезанный вариант
-                }
-                
-                try:
-                    conn = sqlite3.connect(db_path)
-                    cursor = conn.cursor()
-                    cursor.execute("SELECT name FROM sqlite_master WHERE type='table';")
-                    tables = [row[0] for row in cursor.fetchall()]
-                    conn.close()
-                    
-                    # Фильтровать обрезанные таблицы
-                    tables = [t for t in tables if t not in truncated_names]
-                    
-                    logger.debug(f"  Found {len(tables)} tables in {service} database (filtered)")
-                except Exception as db_error:
-                    logger.warning(f"  Could not read database {service}: {db_error}")
-                    tables = []
-                
-                return jsonify({
-                    'service': service,
-                    'tables': tables,
-                    'count': len(tables)
-                })
+                client, name = _service_client(service)
+                body = client.list_tables()
+                return jsonify({'service': service, 'tables': body['tables'], 'count': body['count']})
             except Exception as e:
-                logger.error(f" Get tables error: {e}", exc_info=True)
-                return jsonify({'error': str(e)}), 500
-        
+                return jsonify({'service': service, 'tables': [], 'count': 0,
+                                'error': f"сервис {service} недоступен: {e}"}), 503
+
         @self.app.route('/api/data/incorrect-records', methods=['GET'])
         @self.app.route('/api/data/incorrect', methods=['GET'])
         def get_incorrect_records():
@@ -503,9 +323,19 @@ class OrchestratorAPI:
                         return jsonify({'error': 'Нет процессов'}), 404
                 
                 process = self.orchestrator.get_process_status(process_id)
-                if 'error' in process:
-                    logger.warning(f"  Process not found: {process_id}")
+                if process.get('not_found'):
                     return jsonify({'error': 'Процесс не найден'}), 404
+                if 'krs_validation' not in process and 'orprr_validation' not in process:
+                    # процесс есть, но не дошёл до валидации (например, сервис недоступен): это состояние, не ошибка
+                    steps = self.orchestrator.get_steps(process_id)
+                    failed = [s for s in steps if s['status'] in ('ERROR', 'FAILED')]
+                    return jsonify({
+                        'process_id': process_id,
+                        'status': process.get('status'),
+                        'incorrect': [],
+                        'message': (failed[-1]['details'] if failed else 'процесс ещё не дошёл до проверок'),
+                        'steps': steps,
+                    }), 200
                 
                 incorrect_data = []
                 
@@ -586,18 +416,28 @@ class OrchestratorAPI:
                         return jsonify({'error': 'Нет процессов'}), 404
                     process_id = list(history.keys())[-1]
                 process = self.orchestrator.get_process_status(process_id)
-                if 'error' in process:
+                if process.get('not_found'):
                     return jsonify({'error': 'Процесс не найден'}), 404
                 services = []
                 for name, key in (('КРС', 'krs_validation'), ('ОРПРР', 'orprr_validation')):
                     v = process.get(key) or {}
                     issues = [i for i in v.get('issues', []) if i.get('check') == 'chk_cross_table_consistency']
                     services.append({'service': name, 'stats': v.get('consistency_stats', []), 'issues': issues})
+                # сверка выполнена, если хотя бы у одного сервиса есть её статистика
+                performed = any(s['stats'] for s in services)
+                reason = None
+                if not performed:
+                    failed = [st for st in self.orchestrator.get_steps(process_id)
+                              if st['status'] in ('ERROR', 'FAILED')]
+                    reason = (failed[-1]['details'] if failed
+                              else 'сверка не выполнялась (процесс не дошёл до этого шага)')
                 return jsonify({
                     'process_id': process_id,
                     'batch_ref': process.get('batch_ref'),
                     'report_date': process.get('report_date'),
                     'status': process.get('status'),
+                    'performed': performed,
+                    'reason': reason,
                     'total_errors': sum(len(s['issues']) for s in services),
                     'services': services
                 })
@@ -648,30 +488,18 @@ class OrchestratorAPI:
                 logger.error(f" Dashboard summary error: {e}", exc_info=True)
                 return jsonify({'error': str(e)}), 500
 
-    def restore_from_excel(self):
-        """Восстановить БД из исходных Excel: сайт показывает выгрузку, а не результат прошлой генерации."""
-        for excel, db, name in ((EXCEL_KRS, KRS_DB, "КРС"), (EXCEL_ORPRR, ORPRR_DB, "ОРПРР")):
-            if Path(excel).exists():
-                n = self._load_excel_to_db(str(excel), str(db))
-                logger.info(f" БД {name} восстановлена из Excel: {n} таблиц")
-            else:
-                logger.warning(f" Excel {name} не найден: {excel}")
-
     def run(self, host='0.0.0.0', port=5000, debug=False):
-        self.restore_from_excel()
         logger.info(f" Starting Flask server on {host}:{port}, debug={debug}")
-        self.app.run(host=host, port=port, debug=debug)
+        # баннер Flask содержит предупреждение о dev-сервере — не выводим
+        import flask.cli
+        flask.cli.show_server_banner = lambda *args, **kwargs: None
+        logging.getLogger('werkzeug').setLevel(logging.ERROR)
+        # threaded: каждый запрос в своём потоке, иначе долгий запрос блокирует весь интерфейс
+        self.app.run(host=host, port=port, debug=debug, threaded=True)
 
 
 if __name__ == '__main__':
     from src.orchestrator.orchestrator import Orchestrator
-    from src.orchestrator.lineage_tracker import DataLineageRepository
-    
-    if KRS_DB.exists() and ORPRR_DB.exists():
-        orchestrator = Orchestrator(krs_db=str(KRS_DB), orprr_db=str(ORPRR_DB))
-    else:
-        orchestrator = Orchestrator()
-    
-    lineage_repo = DataLineageRepository()
-    api = OrchestratorAPI(orchestrator, lineage_repo)
+
+    api = OrchestratorAPI(Orchestrator())
     api.run(debug=True)

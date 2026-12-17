@@ -11,6 +11,11 @@ export default function Consistency({ processId }) {
       try {
         const res = await api.get('/consistency', { params: processId ? { process_id: processId } : {} });
         const d = res.data;
+        if (d.performed === false) {
+          const why = escHtml(d.reason || 'сверка не выполнялась');
+          if (!cancelled) setState({ loading: false, html: `<div class="loading">Сверка не выполнена: ${why}</div>` });
+          return;
+        }
         const verdict = d.total_errors > 0
           ? `<span class="badge badge-error">Расхождений: ${d.total_errors}</span>`
           : `<span class="badge badge-success">Расхождений нет</span>`;

@@ -12,6 +12,11 @@ except ImportError:
     from field_types_mapping import get_field_type
 
 
+def today_str() -> str:
+    """Дата отчёта по умолчанию — сегодня (совпадает с датой процесса в интерфейсе)."""
+    return datetime.now().strftime('%Y-%m-%d')
+
+
 class RealisticDataGenerator:
     """Генератор реалистичных данных по типам"""
     
@@ -94,14 +99,14 @@ class RealisticDataGenerator:
     @staticmethod
     def generate_date(row_idx: int = 0, as_string: bool = True) -> str:
         """Дата в окне до даты отчёта (ISO YYYY-MM-DD), реалистичная и не из будущего"""
-        report = datetime(2024, 10, 1)
+        report = datetime.strptime(today_str(), '%Y-%m-%d')
         date = report - timedelta(days=random.randint(0, 365))
         return date.strftime('%Y-%m-%d')
     
     @staticmethod
     def generate_datetime(row_idx: int = 0) -> str:
         """Дата-время в окне до даты отчёта"""
-        report = datetime(2024, 10, 1, 12, 0, 0)
+        report = datetime.strptime(today_str(), '%Y-%m-%d').replace(hour=12)
         date = report - timedelta(days=random.randint(0, 365), seconds=random.randint(0, 86399))
         return date.strftime('%Y-%m-%d %H:%M:%S')
     
@@ -213,7 +218,7 @@ EMPTY_COLS = {
 POSITIVE_INT_COLS = {'trading_sessions_kinds_id', 'trading_grounds_kinds_id', 'coupon_frequency', 'coupon_type',
                      'vtb_bond_coupon_type', 'odscreate_id', 'odsupdate_id'}
 # Колонки, которые по смыслу — даты, но генератор не должен давать «будущее» относительно даты отчёта
-REPORT_DATE_CAP = '2024-10-01'
+REPORT_DATE_CAP = today_str()
 
 
 _EXTRA_CCY = ['AED', 'AMD', 'AUD', 'AZN', 'BRL', 'BYN', 'CAD', 'CZK', 'DKK', 'HUF', 'INR', 'KGS',
@@ -291,7 +296,8 @@ class SharedPool:
     """Значения, одинаковые по смыслу во всех таблицах одного запуска:
     сделка (dealnumber), ISIN, валюта, дата отчёта, batch_ref."""
 
-    def __init__(self, report_date: str = '2024-10-01'):
+    def __init__(self, report_date: str = None):
+        report_date = report_date or today_str()
         self.report_date = report_date
         self.rd = datetime.strptime(report_date[:10], '%Y-%m-%d')
         self.counts = {}      # полное имя таблицы -> сколько строк сгенерировано (для ссылок)
@@ -364,7 +370,8 @@ class SmartDataGenerator:
         self.data_gen = RealisticDataGenerator()
         self.pool = SharedPool()
 
-    def reset_pool(self, report_date: str = '2024-10-01'):
+    def reset_pool(self, report_date: str = None):
+        report_date = report_date or today_str()
         """Новый общий пул на весь запрос генерации (вызывать один раз перед всеми таблицами)."""
         self.pool = SharedPool(report_date=report_date)
     

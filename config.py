@@ -14,12 +14,12 @@ DOCS_DIR = PROJECT_ROOT / "docs"
 SRC_DIR = PROJECT_ROOT / "src"
 
 # БД пути
-KRS_DB = BD_DIR / "krs.db"
-ORPRR_DB = BD_DIR / "orprr.db"
-PROCESS_DB = BD_DIR / "process.db"
+KRS_DB = Path(os.environ.get("KRS_DB_PATH", BD_DIR / "krs.db"))
+ORPRR_DB = Path(os.environ.get("ORPRR_DB_PATH", BD_DIR / "orprr.db"))
+PROCESS_DB = Path(os.environ.get("PROCESS_DB_PATH", BD_DIR / "process.db"))
 # HTTP-сервисы валидации. Пусто — валидация выполняется внутри оркестратора.
 KRS_SERVICE_URL = os.environ.get("KRS_SERVICE_URL", "")    # например http://127.0.0.1:5101
-ORPRR_SERVICE_URL = os.environ.get("ORPRR_SERVICE_URL", "")  # например http://127.0.0.1:5102  # процессы и шаги оркестрации
+ORPRR_SERVICE_URL = os.environ.get("ORPRR_SERVICE_URL", "")  # например http://127.0.0.1:5102
 
 # Excel файлы (если есть)
 EXCEL_KRS = DATA_DIR / "КРС.xlsx"

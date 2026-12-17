@@ -20,12 +20,9 @@ export function RunProcess({ onFinished }) {
     setResult({ cls: 'loading', text: 'Running...' });
     try {
       const res = await api.post('/validate/orchestrate', { batch_ref: batchRef, report_date: reportDate, mode });
-      const d = res.data;
-      setResult({
-        cls: 'success-message',
-        text: `Process Finished  |  Status: ${d.status || 'COMPLETED'}  |  Total Issues: ${d.summary?.total_issues || 0}  |  Blocking: ${d.summary?.blocking_issues || 0}`,
-      });
-      if (onFinished) onFinished(d.process_id);
+      const pid = res.data.process_id;
+      setResult({ cls: 'loading', text: `Процесс запущен: ${pid}. Шаги появляются ниже.` });
+      if (onFinished) onFinished(pid);
     } catch (err) {
       setResult({ cls: 'error', text: `Error: ${err.message}` });
     }
@@ -63,13 +60,24 @@ export function RunProcess({ onFinished }) {
 export function RecentProcesses({ onOpen, refreshKey }) {
   const [list, setList] = useState(null);
 
+  const [tick, setTick] = useState(0);
+
+  // список обновляется сам, пока есть процессы в STARTED/RUNNING
   useEffect(() => {
     let cancelled = false;
+    let timer = null;
     api.get('/processes?limit=20')
-      .then((res) => { if (!cancelled) setList((res.data.processes || []).slice().reverse()); })
+      .then((res) => {
+        if (cancelled) return;
+        const items = (res.data.processes || []).slice().reverse();
+        setList(items);
+        if (items.some((p) => p.status === 'STARTED' || p.status === 'RUNNING')) {
+          timer = setTimeout(() => setTick((t) => t + 1), 2000);
+        }
+      })
       .catch(() => { if (!cancelled) setList([]); });
-    return () => { cancelled = true; };
-  }, [refreshKey]);
+    return () => { cancelled = true; if (timer) clearTimeout(timer); };
+  }, [refreshKey, tick]);
 
   return (
     <div className="card">
@@ -81,7 +89,7 @@ export function RecentProcesses({ onOpen, refreshKey }) {
           <div key={p.process_id} className="process-card" onClick={() => onOpen(p.process_id)}>
             <div style={{ fontWeight: 600, color: '#333', marginBottom: 6 }}>{p.batch_ref} - {p.report_date}</div>
             <div style={{ fontSize: 12, color: '#666' }}>
-              Status: <span className={`badge ${p.status === 'COMPLETED' ? 'badge-success' : 'badge-error'}`}>{p.status}</span>
+              Status: <span className={`badge ${p.status === 'COMPLETED' ? 'badge-success' : (p.status === 'STARTED' || p.status === 'RUNNING') ? '' : 'badge-error'}`}>{p.status}</span>
             </div>
           </div>
         ))}

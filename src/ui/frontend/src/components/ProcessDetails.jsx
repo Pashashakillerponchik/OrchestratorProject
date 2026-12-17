@@ -149,19 +149,31 @@ function CrossChecks({ cross, blocking }) {
 // Модальное окно «Process Details»
 function ProcessSteps({ processId }) {
   const [rows, setRows] = useState(null);
+  const [live, setLive] = useState(true);
   useEffect(() => {
     let cancelled = false;
-    api.get(`/processes/${processId}/steps`)
-      .then(r => { if (!cancelled) setRows(r.data.steps || []); })
-      .catch(() => { if (!cancelled) setRows([]); });
-    return () => { cancelled = true; };
+    let timer = null;
+    const poll = () => {
+      api.get(`/processes/${processId}/steps`)
+        .then(r => {
+          if (cancelled) return;
+          setRows(r.data.steps || []);
+          // опрос продолжается, пока процесс не завершён: ORCHESTRATION — финальный шаг
+          const done = (r.data.steps || []).some(s => s.step_name === 'ORCHESTRATION');
+          if (done) setLive(false);
+          else timer = setTimeout(poll, 1500);
+        })
+        .catch(() => { if (!cancelled) setRows([]); });
+    };
+    poll();
+    return () => { cancelled = true; if (timer) clearTimeout(timer); };
   }, [processId]);
   if (rows === null) return <div className="loading">Загрузка шагов...</div>;
   if (!rows.length) return <div className="info-message">Шагов нет</div>;
   const maxMs = Math.max(1, ...rows.map(r => r.since_prev_ms || 0));
   return (
     <div>
-      <h3>Шаги процесса</h3>
+      <h3>Шаги процесса {live ? <span style={{ fontSize: 12, color: '#4a90d9' }}>● обновляется</span> : null}</h3>
       <div className="table-wrapper">
         <table>
           <thead>
